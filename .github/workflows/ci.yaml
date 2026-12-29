@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  bpf-object:
+    # The committed eBPF object must match its source. It is built with the
+    # clang of this image; update the image and the object together.
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - run: dnf install -y clang golang git
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: go generate ./internal/bpfobj && git diff --exit-code -- internal/bpfobj
+
+  kernels:
+    # Loads and attaches the probe on each kernel of the matrix with exactly
+    # the probe's capabilities and kptr_restrict=1, and records the hooks
+    # it selects. Versions are pinned per release.
+    needs: unit
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ["5.15-20260101.000000", "6.1-20260101.000000", "6.6-20260101.000000", "6.12-20260101.000000", "6.18-20260101.000000", "7.3-20260101.000000"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: CGO_ENABLED=0 go build -o bin/loadcheck ./hack/loadcheck
+      - uses: cilium/little-vm-helper@v0.0.23
+        with:
+          test-name: loadcheck
+          image: kind
+          image-version: ${{ matrix.kernel }}
+          host-mount: ./
+          cmd: |
+            cd /host && sysctl -w kernel.kptr_restrict=1 && ./test/kernels/run.sh

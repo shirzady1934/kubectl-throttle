@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# kubectl-throttle install: the dedicated tool namespace and the admission
+# policy that confines what can run in it. Apply once per cluster:
+#
+#   kubectl apply -f deploy/install.yaml
+#
+# To use another namespace, replace every "kubectl-throttle" namespace below
+# and pass --tool-namespace. Nothing here runs: the policy is evaluated by the
+# API server itself (ValidatingAdmissionPolicy, GA since Kubernetes 1.30).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubectl-throttle
+  labels:
+    # The probe needs CAP_BPF and CAP_PERFMON, a read-only hostPath of the
+    # cgroup tree, and unconfined seccomp: only the privileged level allows
+    # them. The policy below admits nothing but the probe pod.
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    kubectl-throttle/policy: enforced
+---
+# Allowed probe image digests. Keep two during an upgrade. Write access to
+# this ConfigMap is as powerful as node root: see docs/rbac.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: probe-images
+  namespace: kubectl-throttle
+data:
+  # Space-separated digest references.
+  allowed: "ghcr.io/shirzady1934/kubectl-throttle-probe@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubectl-throttle-probe
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  # Updates that leave the spec alone (the Job controller removing its
+  # finalizer, label changes) pass, so pods on a digest removed during an
+  # upgrade can still finish. Ephemeral containers change the spec.
+  matchConditions:
+    - name: create-or-spec-change
+      expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        # pods/resize too: an in-place resize changes resources after create.
+        resources: ["pods", "pods/ephemeralcontainers", "pods/resize"]
+  variables:
+    - name: spec
+      expression: "object.spec"
+    - name: c
+      expression: "object.spec.containers[0]"
+    - name: sc
+      expression: "has(object.spec.containers[0].securityContext) ? object.spec.containers[0].securityContext : {}"
+  validations:
+    - expression: "!has(request.subResource) || request.subResource != 'ephemeralcontainers'"
+      message: "ephemeral containers are not allowed in the kubectl-throttle namespace"
+    - expression: "size(variables.spec.containers) == 1 && !has(variables.spec.initContainers) && !has(variables.spec.ephemeralContainers)"
+      message: "only the single probe container is allowed"
+    - expression: "variables.c.image in params.data.allowed.split(' ')"
+      message: "the probe image digest is not in probe-images.allowed"
+    - expression: "variables.c.name == 'probe' && variables.c.command == ['/probe'] && !has(variables.c.args)"
+      message: "command and args must be the probe's"
+    - expression: "!has(variables.c.envFrom) && has(variables.c.env) && size(variables.c.env) == 1 && variables.c.env[0].name == 'KT_CONFIG' && has(variables.c.env[0].value) && !has(variables.c.env[0].valueFrom)"
+      message: "env must be exactly KT_CONFIG with a plain value"
+    - expression: >-
+        size(variables.spec.volumes) == 1 &&
+        variables.spec.volumes[0].name == 'host-cgroup' &&
+        has(variables.spec.volumes[0].hostPath) &&
+        variables.spec.volumes[0].hostPath.path == '/sys/fs/cgroup'
+      message: "the only volume is the read-only host cgroup tree"
+    - expression: >-
+        size(variables.c.volumeMounts) == 1 &&
+        variables.c.volumeMounts[0].name == 'host-cgroup' &&
+        variables.c.volumeMounts[0].mountPath == '/host/sys/fs/cgroup' &&
+        variables.c.volumeMounts[0].readOnly == true &&
+        (!has(variables.c.volumeMounts[0].mountPropagation) || variables.c.volumeMounts[0].mountPropagation == 'None')
+      message: "the cgroup mount must be read-only at /host/sys/fs/cgroup without propagation"
+    - expression: "!has(variables.c.ports)"
+      message: "no ports"
+    # Probes and lifecycle hooks make the kubelet run commands or send
+    # requests from the node (httpGet with any host); the probe uses none.
+    - expression: >-
+        !has(variables.c.lifecycle) && !has(variables.c.livenessProbe) &&
+        !has(variables.c.readinessProbe) && !has(variables.c.startupProbe)
+      message: "no probes or lifecycle hooks"
+    # A runtime class picks another runtime handler, which can add host
+    # devices and mounts (GPU runtimes do), and sandboxed runtimes (gVisor,
+    # Kata) have no host kernel for the probe. DRA claims can add devices.
+    - expression: "!has(variables.spec.runtimeClassName) && !has(variables.spec.resourceClaims) && (!has(variables.c.resources) || !has(variables.c.resources.claims))"
+      message: "no runtime class or resource claims: the probe runs in the node's default runtime"
+    # With nodeName the pod skips the scheduler, and the kubelet evicts
+    # other pods to admit a system-critical one (priority >= 2000000000).
+    # The admission plugin resolves priorityClassName into spec.priority
+    # before this runs.
+    - expression: "!has(variables.spec.priority) || variables.spec.priority < 1000000000"
+      message: "no system priority: the probe must not evict pods from its node"
+    # No more than the probe asks for, and no extended resources (devices,
+    # hugepages). A CPU limit added by a LimitRange is accepted. Pod-level
+    # resources would let the pod reserve more than its container's.
+    - expression: >-
+        !has(variables.spec.resources) &&
+        has(variables.c.resources) &&
+        (!has(variables.c.resources.requests) ||
+          (variables.c.resources.requests.all(k, k in ['cpu', 'memory']) &&
+           (!('cpu' in variables.c.resources.requests) || quantity(variables.c.resources.requests['cpu']).compareTo(quantity('20m')) <= 0) &&
+           (!('memory' in variables.c.resources.requests) || quantity(variables.c.resources.requests['memory']).compareTo(quantity('64Mi')) <= 0))) &&
+        has(variables.c.resources.limits) &&
+        variables.c.resources.limits.all(k, k in ['cpu', 'memory']) &&
+        'memory' in variables.c.resources.limits &&
+        quantity(variables.c.resources.limits['memory']).compareTo(quantity('128Mi')) <= 0
+      message: "resources must be at most the probe's (20m CPU and 64Mi requested, a 128Mi memory limit), with none at pod level"
+    - expression: >-
+        !(has(variables.spec.hostNetwork) && variables.spec.hostNetwork) &&
+        !(has(variables.spec.hostPID) && variables.spec.hostPID) &&
+        !(has(variables.spec.hostIPC) && variables.spec.hostIPC) &&
+        !has(variables.spec.hostUsers) &&
+        has(variables.spec.automountServiceAccountToken) && variables.spec.automountServiceAccountToken == false &&
+        (!has(variables.spec.securityContext) || !has(variables.spec.securityContext.sysctls))
+      message: "no host namespaces, sysctls or service-account token"
+    - expression: >-
+        has(variables.sc.privileged) && variables.sc.privileged == false &&
+        has(variables.sc.allowPrivilegeEscalation) && variables.sc.allowPrivilegeEscalation == false &&
+        has(variables.sc.readOnlyRootFilesystem) && variables.sc.readOnlyRootFilesystem == true &&
+        has(variables.sc.runAsUser) && variables.sc.runAsUser == 0 &&
+        !has(variables.sc.procMount) &&
+        has(variables.sc.capabilities) &&
+        variables.sc.capabilities.drop == ['ALL'] &&
+        has(variables.sc.capabilities.add) &&
+        size(variables.sc.capabilities.add) == 2 &&
+        variables.sc.capabilities.add.all(x, x in ['BPF', 'PERFMON']) &&
+        has(variables.sc.seccompProfile) && variables.sc.seccompProfile.type == 'Unconfined' &&
+        (!has(variables.sc.seLinuxOptions) ||
+          (variables.sc.seLinuxOptions.type == 'spc_t' && !has(variables.sc.seLinuxOptions.user) &&
+           !has(variables.sc.seLinuxOptions.role) && !has(variables.sc.seLinuxOptions.level)))
+      message: "the security context must be exactly the probe's"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubectl-throttle-probe
+spec:
+  policyName: kubectl-throttle-probe
+  validationActions: ["Deny"]
+  paramRef:
+    name: probe-images
+    namespace: kubectl-throttle
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kubectl-throttle

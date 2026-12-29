@@ -25,6 +25,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("OK: %+v\n", p.Kernel)
+	fmt.Printf("OK: %+v\nhooks: %v\n", p.Kernel, p.Hooks)
 	time.Sleep(500 * time.Millisecond)
 }

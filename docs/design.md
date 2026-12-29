@@ -516,14 +516,17 @@ per command plus `resolve`, `preflight` and `probeclient`, `test/e2e`, `test/ker
   throttle time, the sum over CPUs of the intervals in which the container's own `throttle_count` was above 0 (not
   `R`, which is wall-clock), must be at least `throttled_usec`, which is also a per-CPU sum but counts only time with
   a task actually stopped; the gap is reported rather than held to a tolerance.
-- **Early-data hooks on every matrix kernel**: an e2e TFO case (response sent before the final ACK) and a
-  deferred-accept case, because `tcp_fastopen_add_skb` can be inlined into its caller; a hook that never fires marks
-  early-data coverage as missing for that kernel.
-- **Kernel matrix** in CI (little-vm-helper), versions pinned per release: vanilla 5.15, 6.1, 6.6, 6.12, 6.18 and the
-  newest 7.x stable on x86-64, the 7.x one GCC-built as distros build it; 6.1, 6.12, 6.18 and the newest 7.x on arm64
-  (both `task_group::cfs_rq` layouts); every job runs with `kptr_restrict=1` and exactly the probe's capabilities; Ubuntu 22.04 and 24.04, Amazon Linux 2023 and RHEL 9 (SELinux
-  enforcing) kernels. Bottlerocket and COS run on real EKS and GKE nodes in a separate, non-blocking job. Each job
-  records which hooks attach and whether the self-check holds.
+- **Early-data hooks**: an e2e TFO case (response sent before the final ACK) and a deferred-accept case, because
+  `tcp_fastopen_add_skb` can be inlined into its caller; a hook that never fires marks early-data coverage as missing
+  for that kernel. Today they run on the e2e host kernel only; the plan is every matrix kernel.
+- **Kernel matrix** in CI (little-vm-helper, `ci.yaml` `kernels`), versions pinned per release. Today, on x86-64:
+  vanilla 5.15, 6.1, 6.6, 6.12, 6.18, the newest 7.x stable lvh has an image for, and bpf-next (reported, not
+  gating). Each job loads and attaches with `kptr_restrict=1` and exactly the probe's capabilities, prints the hooks
+  it selected, then runs a server in a 300m cgroup under load with the probe and requires every completed request
+  counted (up to hook gaps) and the throttle hooks to have fired (`test/kernels/vm-inner.sh`, `check.py`). Planned:
+  a GCC-built 7.x job as distros build it; 6.1, 6.12, 6.18 and the newest 7.x on arm64 (both `task_group::cfs_rq`
+  layouts); Ubuntu 22.04 and 24.04, Amazon Linux 2023 and RHEL 9 (SELinux enforcing) kernels; Bottlerocket and COS
+  on real EKS and GKE nodes in a separate, non-blocking job.
 - **Overhead**: wrk against nginx at fixed rates, with and without the probe, on one x86-64 and one arm64 node; probe
   RSS; `cpu.stat` sampling cost for 10, 50 and 200 tracked cgroups.
 
@@ -786,5 +789,5 @@ Where the code knowingly differs from the text above, and why:
   over the whole session, every port, as the gaps are counted.
 
 Not yet done, and so not claimed: the ground-truth, A/A calibration and A/B coverage runs (Verification); the arm64,
-distro and GCC-built 7.x kernel jobs; the arm64 probe image; a first run of the release workflows, which gives the real
+distro and GCC-built 7.x kernel jobs; the early-data cases on the matrix kernels; the arm64 probe image; a first run of the release workflows, which gives the real
 probe image digest in `jobspec.DefaultImage` and `deploy/install.yaml`. The first release does these before Krew.

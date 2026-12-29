@@ -54,28 +54,8 @@ if (( probe_rc != 0 )); then
   exit 1
 fi
 
-python3 -I - "${DIR}/report.json" "${DIR}/client.json" <<'PY'
-import json, sys
-rep = json.load(open(sys.argv[1]))
-client = json.load(open(sys.argv[2]))
-h, r = rep["header"], rep["report"]
-print("hooks:", h.get("hooks"))
-port = [p for p in r["ports"] if p["port"] == 8080][0]
-cov = r["containers"][0]["coverage"]
-print(f"tool {port['requests']} requests, client {client['requests']}; share {port['throttleShare']:.3f}; "
-      f"throttle events {cov['throttleEvents']}, cpu.stat periods {r['containers'][0]['throttledPeriods']}")
-ok = True
-if r.get("notCovered"):
-    print("FAIL: not covered:", r["notCovered"]); ok = False
-if client.get("errors"):
-    print(f"FAIL: {client['errors']} client errors"); ok = False
-gaps = cov.get("hookGaps", 0)
-lost = client["requests"] - port["requests"]
-# Two requests lost back to back on one connection count as one gap.
-if not gaps <= lost <= 2 * gaps:
-    print(f"FAIL: counted {port['requests']} with {gaps} hook gaps, client {client['requests']}"); ok = False
-if cov["throttleEvents"] == 0 or r["containers"][0]["throttledPeriods"] == 0:
-    print("FAIL: no throttling seen"); ok = False
-print("PASS" if ok else "FAIL")
-sys.exit(0 if ok else 1)
-PY
+# The assertions need python3; the CI image may not have it, so CI runs
+# check.py on the runner instead (KT_CHECK=0).
+if [[ "${KT_CHECK:-1}" == 1 ]]; then
+  python3 -I "${DIR}/check.py" "${DIR}/report.json" "${DIR}/client.json"
+fi

@@ -45,26 +45,44 @@ jobs:
       - run: go generate ./internal/bpfobj && git diff --exit-code -- internal/bpfobj
 
   kernels:
-    # Loads and attaches the probe on each kernel of the matrix with exactly
-    # the probe's capabilities and kptr_restrict=1, and records the hooks
-    # it selects. Versions are pinned per release.
+    # Boots each kernel of the matrix and runs test/kernels/vm-inner.sh:
+    # load and attach with exactly the probe's capabilities and
+    # kptr_restrict=1, then a server in a cgroup limited to 300m under load,
+    # measured by the probe; check.py then requires every completed request
+    # counted (up to hook gaps) and the throttle hooks to have fired, which a
+    # wrong cfs_rq layout would fail. Versions are pinned per release.
     needs: unit
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # bpf-next is a moving -rc snapshot: it reports, it doesn't gate.
+    continue-on-error: ${{ startsWith(matrix.kernel, 'bpf-next') }}
     strategy:
       fail-fast: false
       matrix:
-        kernel: ["5.15-20260101.000000", "6.1-20260101.000000", "6.6-20260101.000000", "6.12-20260101.000000", "6.18-20260101.000000", "7.3-20260101.000000"]
+        # Tags of quay.io/lvh-images/kind; lvh has no image for every 7.x
+        # stable. The e2e host kernel covers the release in between.
+        kernel: ["5.15-20261215.093431", "6.1-20261215.093431", "6.6-20261215.093431", "6.12-20261215.093431", "6.18-20261215.093431", "7.2-20261215.093431", "bpf-next-20261215.093431"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: {persist-credentials: false}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: false} # no cache a release run could restore
-      - run: CGO_ENABLED=0 go build -o bin/loadcheck ./hack/loadcheck
+      - name: build
+        run: |
+          mkdir -p bin/kt
+          for cmd in hack/loadcheck hack/probecheck test/e2e/ktwl; do
+            CGO_ENABLED=0 go build -trimpath -o "bin/kt/${cmd##*/}" "./${cmd}"
+          done
       - uses: cilium/little-vm-helper@e87948476ca97050b1f149ab2aec379d0de19b84 # v0.0.23
         with:
-          test-name: loadcheck
+          test-name: probe
+          install-dependencies: 'true' # QEMU is not on the runner image (needs sudo and network)
           image: kind
           image-version: ${{ matrix.kernel }}
           host-mount: ./
+          # No "$" here: the action passes cmd through an unquoted heredoc,
+          # so it would expand on the runner. lvh runs QEMU with sudo.
           cmd: |
-            cd /host && sysctl -w kernel.kptr_restrict=1 && ./test/kernels/run.sh
+            sysctl -w kernel.kptr_restrict=1 && KT_CHECK=0 bash /host/test/kernels/vm-inner.sh /host/bin/kt
+      - name: check
+        run: python3 -I test/kernels/check.py bin/kt/report.json bin/kt/client.json

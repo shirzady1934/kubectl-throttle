@@ -31,7 +31,7 @@ trap 'rm -rf "${WORK}"' EXIT
 for cmd in hack/loadcheck hack/probecheck test/e2e/ktwl; do
   CGO_ENABLED=0 go build -C "${ROOT}" -trimpath -o "${WORK}/$(basename "${cmd}")" "./${cmd}"
 done
-cp "${ROOT}/test/kernels/vm-inner.sh" "${WORK}/"
+cp "${ROOT}/test/kernels/vm-inner.sh" "${ROOT}/test/kernels/check.py" "${WORK}/"
 
 run=()
 if [[ "$1" != "host" ]]; then

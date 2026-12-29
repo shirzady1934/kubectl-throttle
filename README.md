@@ -10,16 +10,55 @@ running in the cluster: each command starts short-lived probe Jobs that remove t
 
 ```
 $ kubectl throttle observe deploy/api -n demo --for 5m
-CONTAINER  PORT  REQUESTS  P50     P99      THROTTLE SHARE OF P99  VERDICT
-app        8080  19427     47.6ms  413.7ms  100.0%                 suspect
+╭─ kubectl-throttle observe ─────────────────────────────────────────╮
+│ Workload  demo/deployment/api                                      │
+│ Session   a19143a9                                                 │
+│ Counted   5m0s                                                     │
+│ Budget    suspect at 10% or more of the p99 tail in throttled runs │
+╰────────────────────────────────────────────────────────────────────╯
 
-app:8080 is suspect: 100% of its p99 tail overlaps throttled runs.
-  Suggested limit (estimate): …
-Next: kubectl throttle trial deploy/api -n demo --container app --limit … --port 8080
+╭─ Ports ─────────────────────────────────────────────────────────────────────────╮
+│ CONTAINER   PORT   REQUESTS     P50      P99   THROTTLED P99   VERDICT          │
+│ ────────────────────────────────────────────────────────────────────────        │
+│ app         8080      16011   4.3ms   89.1ms           99.9%   ▲ suspect        │
+│                                                                                 │
+│ THROTTLED P99: the share of the p99 tail's time that overlapped throttled runs. │
+╰─────────────────────────────────────────────────────────────────────────────────╯
 
-$ kubectl throttle trial deploy/api -n demo --container app --limit 1 --for 10m
-  p99 change from the resize (difference-in-differences): -826.6ms, 95% interval [-1005.3ms, -288.0ms]
-  throttle share of p99 during the trial: resized 0.0%, control 99.9%
+╭─ app:8080 is suspect ────────────────────────────────────────╮
+│ 99.9% of its p99 tail overlaps throttled runs (budget 10%).  │
+│ Suggested limit  2050m (estimate)                            │
+│ Predicted        throttled share 9.2%, p99 89.1ms → 8.3ms    │
+│ This is a bound, not proof: run trial to measure the effect. │
+╰──────────────────────────────────────────────────────────────╯
+
+╭─ Container app ───────────────────────────────────────────────────╮
+│ Throttled       945 periods, 2m27.549s in total                │
+│ Throttled runs  182 (0 missed)                                    │
+│ Connections     672 new, 0 adopted                                │
+│ Left out        0 health checks, 0 too long, 0 without a response │
+╰───────────────────────────────────────────────────────────────────╯
+
+Next, measure the suggested limit:
+  kubectl throttle trial deployment/api -n demo --container app --limit 2050m --port 8080
+
+$ kubectl throttle trial deploy/api -n demo --container app --limit 1 --for 10m --yes
+╭─ kubectl-throttle trial b2edb628 ─────────────╮
+│ Workload       demo/deployment/api            │
+│ Container      app                            │
+│ New CPU limit  1                              │
+│ Measured       10m0s                          │
+│ Seed           1                              │
+│ Resized        api-6f9c-2xk4p, api-6f9c-8qz7d │
+│ Control        api-6f9c-c5m2t, api-6f9c-wl9hn │
+╰───────────────────────────────────────────────╯
+
+╭─ Result ──────────────────────────────────────────────────────────────────────╮
+│ Verdict        ▼ the higher limit lowered p99: the limit was hurting the tail │
+│ p99 change     -478.0ms (difference-in-differences)                           │
+│ 95% interval   [-500.0ms, -29.0ms]                                            │
+│ Throttled p99  resized 3.5%, control 99.9% (during the trial)                 │
+╰───────────────────────────────────────────────────────────────────────────────╯
 
 $ kubectl throttle patch deploy/api -n demo -f deploy.yaml --limit 1 --write
 ```
@@ -64,7 +103,13 @@ make test vet
 make loadcheck  # load and attach on this machine's kernel (root)
 ```
 
-`hack/probecheck` runs the probe against any cgroup directory, outside Kubernetes.
+`hack/probecheck` runs the probe against any cgroup directory, outside Kubernetes. The end-to-end suite runs on a
+kind cluster (phases A–D; CI runs A on every push, B and C weekly):
+
+```
+test/e2e/cluster.sh
+KT_CONTEXT=kind-kt go test -tags e2e ./test/e2e/suite -run '^TestA' -v -timeout 2h -parallel 4
+```
 
 ## License
 

@@ -2,10 +2,14 @@
 name: ci
 on:
   push:
+    branches: [master] # tags run CI through the release workflows
   pull_request:
   workflow_call: # the release workflows run the whole CI before they publish
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash # -eo pipefail
 jobs:
   unit:
     runs-on: ubuntu-24.04
@@ -44,6 +48,14 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: go generate ./internal/bpfobj && git diff --exit-code -- internal/bpfobj
 
+  e2e:
+    # Phase A of the kind e2e suite against a real cluster on the runner's
+    # own kernel: observe on every workload kind, patch, the policy and the
+    # roles. It gates the release workflows, which call this one.
+    needs: [unit, bpf-object]
+    uses: ./.github/workflows/e2e.yaml
+    with: {name: phase-a, run: "^TestA", parallel: 2, timeout-minutes: 90}
+
   kernels:
     # Boots each kernel of the matrix and runs test/kernels/vm-inner.sh:
     # load and attach with exactly the probe's capabilities and
@@ -60,7 +72,7 @@ jobs:
       fail-fast: false
       matrix:
         # Tags of quay.io/lvh-images/kind; lvh has no image for every 7.x
-        # stable. The e2e host kernel covers the release in between.
+        # stable; the release in between runs only in local e2e runs.
         kernel: ["5.15-20261215.093431", "6.1-20261215.093431", "6.6-20261215.093431", "6.12-20261215.093431", "6.18-20261215.093431", "7.2-20261215.093431", "bpf-next-20261215.093431"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -73,10 +85,11 @@ jobs:
           for cmd in hack/loadcheck hack/probecheck test/e2e/ktwl; do
             CGO_ENABLED=0 go build -trimpath -o "bin/kt/${cmd##*/}" "./${cmd}"
           done
-      - uses: cilium/little-vm-helper@e87948476ca97050b1f149ab2aec379d0de19b84 # v0.0.23
+      - uses: cilium/little-vm-helper@fc2d453af4bd06dabf69db583d5dcf1df7918928 # v0.0.35 (v0.0.23 fails on today's runner image)
         with:
           test-name: probe
           install-dependencies: 'true' # QEMU is not on the runner image (needs sudo and network)
+          cache-artifacts: 'false' # no cache a release run could restore
           image: kind
           image-version: ${{ matrix.kernel }}
           host-mount: ./

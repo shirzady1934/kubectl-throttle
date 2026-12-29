@@ -43,6 +43,7 @@ import (
 	"github.com/shirzady1934/kubectl-throttle/internal/session"
 	"github.com/shirzady1934/kubectl-throttle/internal/stats"
 	"github.com/shirzady1934/kubectl-throttle/internal/trialcheck"
+	"github.com/shirzady1934/kubectl-throttle/internal/ui"
 	"github.com/shirzady1934/kubectl-throttle/internal/wire"
 )
 
@@ -751,24 +752,40 @@ func printPlan(o Options, p *plan.Plan, a arms, rec *lease.Record, limit resourc
 		}
 		return strings.Join(n, ", ")
 	}
-	fmt.Fprintf(o.Log, "Trial plan for %s/%s, container %s (seed %d):\n", o.Namespace, p.Owner, o.Container, o.Seed)
-	fmt.Fprintf(o.Log, "  resized arm (CPU limit → %s): %s\n", limit.String(), names(a.resized))
-	fmt.Fprintf(o.Log, "  control arm (unchanged):     %s\n", names(a.control))
+	sec := ui.Section{Title: "kubectl-throttle trial plan"}
+	kv := [][2]string{
+		{"Workload", fmt.Sprintf("%s/%s", o.Namespace, p.Owner)},
+		{"Container", o.Container},
+		{"Seed", fmt.Sprint(o.Seed)},
+		{"Resized arm", names(a.resized) + " (CPU limit → " + limit.String() + ")"},
+		{"Control arm", names(a.control) + " (unchanged)"},
+	}
+	kv = append(kv, [2]string{"Timeline", fmt.Sprintf("baseline %v, then up to %v for the resize, then %v measured", o.Baseline, ResizeWait+AlignBudget, o.For)})
+	if o.Keep {
+		kv = append(kv, [2]string{"Afterwards", "--keep: the resized pods keep the new limit"})
+	} else {
+		kv = append(kv, [2]string{"Afterwards", "the resized pods are reverted at the end, and on any abort"})
+	}
+	sec.KV(kv...)
+	var rows [][]string
+	guaranteed := false
 	for _, pr := range rec.Pods {
 		if pr.Resized {
-			fmt.Fprintf(o.Log, "  %s: limit %s → %s", pr.Name, pr.OrigLimit, limit.String())
+			req := "unchanged"
 			if pr.Guaranteed {
-				fmt.Fprintf(o.Log, ", request %s → %s (Guaranteed: limit and weight together)", pr.OrigRequest, limit.String())
+				req, guaranteed = fmt.Sprintf("%s → %s", pr.OrigRequest, limit.String()), true
 			}
-			fmt.Fprintln(o.Log)
+			rows = append(rows, []string{pr.Name, fmt.Sprintf("%s → %s", pr.OrigLimit, limit.String()), req})
 		}
 	}
-	fmt.Fprintf(o.Log, "  baseline %v, then up to %v for the resize, then %v measured.\n", o.Baseline, ResizeWait+AlignBudget, o.For)
-	if o.Keep {
-		fmt.Fprintln(o.Log, "  --keep: the resized pods keep the new limit afterwards.")
-	} else {
-		fmt.Fprintln(o.Log, "  The resized pods are reverted at the end, and on any abort.")
+	if len(rows) > 0 {
+		sec.Blank()
+		sec.Table([]string{"RESIZED POD", "CPU LIMIT", "CPU REQUEST"}, rows)
+		if guaranteed {
+			sec.Add("Guaranteed pods change limit and request together, so the trial measures cpu.weight too.")
+		}
 	}
+	ui.Print(o.Log, sec)
 }
 
 func confirm(in io.Reader, out io.Writer) bool {
@@ -1036,35 +1053,45 @@ func printResult(o Options, r *Result) error {
 		return enc.Encode(r)
 	}
 	s := r.Stats
-	fmt.Fprintf(o.Out, "Trial %s on %s, container %s, limit → %s (seed %d), %s measured.\n",
-		r.Session, r.Workload, r.Container, r.Limit, s.Seed, r.TrialLength)
-	fmt.Fprintf(o.Out, "  resized: %s\n  control: %s\n", strings.Join(r.Resized, ", "), strings.Join(r.Control, ", "))
-	fmt.Fprintf(o.Out, "  p99 change from the resize (difference-in-differences): %+.1fms, 95%% interval [%+.1fms, %+.1fms]\n",
-		s.DiDNs/1e6, s.LowNs/1e6, s.HighNs/1e6)
-	fmt.Fprintf(o.Out, "  throttle share of p99 during the trial: resized %.1f%%, control %.1f%%\n", r.ResizedShare*100, r.ControlShare*100)
+	head := ui.Section{Title: "kubectl-throttle trial " + r.Session}
+	head.KV([2]string{"Workload", r.Workload}, [2]string{"Container", r.Container},
+		[2]string{"New CPU limit", r.Limit}, [2]string{"Measured", r.TrialLength}, [2]string{"Seed", fmt.Sprint(s.Seed)},
+		[2]string{"Resized", strings.Join(r.Resized, ", ")}, [2]string{"Control", strings.Join(r.Control, ", ")})
+	res := ui.Section{Title: "Result"}
+	var verdict string
 	switch {
 	case s.Inconclusive:
-		fmt.Fprintf(o.Out, "  Inconclusive: %s.\n", s.Reason)
+		verdict = "? inconclusive: " + s.Reason
 	case s.HighNs < 0:
-		fmt.Fprintln(o.Out, "  The higher limit lowered p99: the limit was hurting the tail.")
+		verdict = "▼ the higher limit lowered p99: the limit was hurting the tail"
 	default:
-		fmt.Fprintln(o.Out, "  The higher limit did not lower p99.")
+		verdict = "= the higher limit did not lower p99"
 	}
+	res.KV([2]string{"Verdict", verdict},
+		[2]string{"p99 change", fmt.Sprintf("%+.1fms (difference-in-differences)", s.DiDNs/1e6)},
+		[2]string{"95% interval", fmt.Sprintf("[%+.1fms, %+.1fms]", s.LowNs/1e6, s.HighNs/1e6)},
+		[2]string{"Throttled p99", fmt.Sprintf("resized %.1f%%, control %.1f%% (during the trial)", r.ResizedShare*100, r.ControlShare*100)})
+	out := []ui.Section{head, res}
+	notes := ui.Section{Title: "Notes"}
 	if s.FewPods {
-		fmt.Fprintln(o.Out, "  Few pods per arm: read the interval with care.")
+		notes.Add("! Few pods per arm: read the interval with care.")
 	}
 	if r.WeightToo {
-		fmt.Fprintln(o.Out, "  Guaranteed pods: the resized arm measured the limit and cpu.weight together.")
+		notes.Add("· Guaranteed pods: the resized arm measured the limit and cpu.weight together.")
 	}
-	for n, why := range r.NotCovered {
-		fmt.Fprintf(o.Out, "  Node %s not covered: %s\n", n, why)
+	for _, n := range slices.Sorted(maps.Keys(r.NotCovered)) {
+		notes.Add("! Node %s not covered: %s", n, r.NotCovered[n])
 	}
 	for _, n := range r.Notes {
-		fmt.Fprintln(o.Out, "  Note:", n)
+		notes.Add("! %s", n)
 	}
 	if r.Kept {
-		fmt.Fprintln(o.Out, "  Kept: write it durably with kubectl throttle patch.")
+		notes.Add("· Kept: write it durably with kubectl throttle patch.")
 	}
+	if !notes.Empty() {
+		out = append(out, notes)
+	}
+	ui.Print(o.Out, out...)
 	return nil
 }
 

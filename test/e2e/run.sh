@@ -28,20 +28,7 @@ work="$(mktemp -d)"
 readonly WORK="${work}"
 trap 'rm -rf "${WORK}"' EXIT
 
-if ! kind get clusters | grep -qx "${CLUSTER}"; then
-  # The registry may already run from an earlier cluster.
-  if ! docker inspect kt-registry >/dev/null 2>&1; then
-    docker run -d --restart=no -p "127.0.0.1:5001:5000" --name kt-registry registry:2 >/dev/null
-  fi
-  kind create cluster --name "${CLUSTER}" --config "${HERE}/kind.yaml"
-  docker network connect kind kt-registry 2>/dev/null || echo "kt-registry already on the kind network"
-  mapfile -t nodes < <(kind get nodes --name "${CLUSTER}")
-  for node in "${nodes[@]}"; do
-    docker exec "${node}" mkdir -p "/etc/containerd/certs.d/${REGISTRY}"
-    printf '[host."http://kt-registry:5000"]\n' \
-      | docker exec -i "${node}" cp /dev/stdin "/etc/containerd/certs.d/${REGISTRY}/hosts.toml"
-  done
-fi
+env CLUSTER="${CLUSTER}" "${HERE}/cluster.sh"
 
 CGO_ENABLED=0 go build -C "${ROOT}" -trimpath -o "${WORK}/probe" ./cmd/probe
 CGO_ENABLED=0 go build -C "${ROOT}" -trimpath -o "${WORK}/kubectl-throttle" ./cmd/kubectl-throttle
@@ -54,7 +41,8 @@ if [[ -z "${digest}" ]]; then
 fi
 readonly IMAGE="${REGISTRY}/kt-probe@${digest}"
 
-sed "s|ghcr.io/shirzady1934/kubectl-throttle-probe@sha256:0\{64\}|${IMAGE}|" "${ROOT}/deploy/install.yaml" \
+# Allow only the image just built, whatever digests the release put there.
+sed -E "s|^  allowed: \".*\"\$|  allowed: \"${IMAGE}\"|" "${ROOT}/deploy/install.yaml" \
   | kubectl --context "${CTX}" apply -f -
 kubectl --context "${CTX}" apply -f "${HERE}/demo.yaml"
 kubectl --context "${CTX}" -n demo rollout status deploy/api --timeout=300s

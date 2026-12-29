@@ -3,8 +3,8 @@
 # Builds the probe image on a probe/vX.Y.Z tag, pushes it to GHCR with an
 # SBOM and provenance, and signs its digest keyless with cosign (the
 # identity is this workflow on that tag). It runs only after the whole CI
-# (unit, lint, the committed eBPF object, the kernel matrix) passed on the
-# tagged commit, and no job that runs repo code holds a write token. The
+# (unit, lint, the committed eBPF object, the kernel matrix, e2e phase A)
+# passed on the tagged commit, and no job that runs repo code holds a write token. The
 # digest then goes into the code with hack/set-probe-digest.sh.
 name: release-probe
 on:
@@ -12,6 +12,9 @@ on:
     tags: ["probe/v*"]
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash # -eo pipefail
 concurrency:
   group: release-probe
   cancel-in-progress: false

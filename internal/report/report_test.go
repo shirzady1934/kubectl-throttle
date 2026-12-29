@@ -126,3 +126,35 @@ func TestHookGapsMakeTheReportApproximate(t *testing.T) {
 		t.Fatalf("no misses but approximate %v, warnings %q", clean.Approximate, clean.Warnings)
 	}
 }
+
+func TestThrottledTimeFormat(t *testing.T) {
+	if got := throttled(420).String(); got != "420µs" {
+		t.Errorf("under a second: %s, want 420µs", got)
+	}
+	if got := throttled(147548638).String(); got != "2m27.549s" {
+		t.Errorf("over a second: %s, want 2m27.549s", got)
+	}
+}
+
+// The trial command prints once, unwrapped, outside the boxes; a reason why
+// no trial is possible prints as is.
+func TestNextIsPrintedOnce(t *testing.T) {
+	cmd := "kubectl throttle -n " + strings.Repeat("n", 80) + " trial deployment/api --container app --limit 2 --port 8080"
+	r := &Report{TrialCommand: cmd, Ports: []Port{
+		{Container: "a", Port: 1, Verdict: "suspect", Suggestion: &suggest.Result{}},
+		{Container: "b", Port: 2, Verdict: "suspect", Suggestion: &suggest.Result{}}}}
+	var b bytes.Buffer
+	_ = r.Print(&b, "table")
+	if n := strings.Count(b.String(), "kubectl throttle -n"); n != 1 {
+		t.Errorf("command printed %d times", n)
+	}
+	if !strings.Contains(b.String(), "\n  "+cmd+"\n") {
+		t.Errorf("command not on one line:\n%s", b.String())
+	}
+	r.TrialCommand = "trial not possible: trial needs ≥ 4 ready pods"
+	b.Reset()
+	_ = r.Print(&b, "table")
+	if !strings.Contains(b.String(), "\nNext: trial not possible") || strings.Contains(b.String(), "measure the suggested") {
+		t.Errorf("reason printed as a command:\n%s", b.String())
+	}
+}

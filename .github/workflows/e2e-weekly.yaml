@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The timing-sensitive e2e phases: B (trials, A/A and A/B) and C (node
+# events). Shared runner CPUs make them noisy, so they run weekly and by
+# hand, gate nothing, and are read as a trend (a failure leaves its logs as
+# an artifact). Phase D (ground truth and
+# overhead) needs a quiet machine and stays manual.
+name: e2e-weekly
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trial:
+    uses: ./.github/workflows/e2e.yaml
+    with: {name: trial, run: "^TestB", parallel: 1, timeout-minutes: 200}
+  node:
+    uses: ./.github/workflows/e2e.yaml
+    with: {name: node, run: "^TestC", parallel: 1, timeout-minutes: 140}

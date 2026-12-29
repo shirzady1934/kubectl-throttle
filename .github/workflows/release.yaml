@@ -10,6 +10,9 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash # -eo pipefail
 jobs:
   ci:
     uses: ./.github/workflows/ci.yaml

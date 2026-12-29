@@ -7,7 +7,10 @@
 // local registry, installs the policy, and runs each case in its own
 // namespace with a unique name, so runs never share state.
 //
-//	go test -tags e2e ./test/e2e/suite -run '^TestA' -v -timeout 2h -parallel 6
+//	test/e2e/cluster.sh
+//	go test -tags e2e ./test/e2e/suite -run '^TestA' -v -timeout 2h -parallel 4
+//
+// CI runs phase A on every push and phases B and C weekly (.github/workflows).
 //
 // Environment: KT_CONTEXT (default kind-kt), KT_REGISTRY (default
 // localhost:5001).
@@ -103,8 +106,12 @@ func setup() (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	re := regexp.MustCompile(`ghcr\.io/shirzady1934/kubectl-throttle-probe@sha256:0{64}`)
-	inst = re.ReplaceAll(inst, []byte(probeImage))
+	// Allow only the image just built, whatever digests the release put there.
+	re := regexp.MustCompile(`(?m)^  allowed: ".*"$`)
+	if !re.Match(inst) {
+		return 1, fmt.Errorf("deploy/install.yaml has no allowed line")
+	}
+	inst = re.ReplaceAllLiteral(inst, []byte(`  allowed: "`+probeImage+`"`))
 	if _, err := shIn(string(inst), "", "kubectl", "--context", kctx, "apply", "-f", "-"); err != nil {
 		return 1, err
 	}

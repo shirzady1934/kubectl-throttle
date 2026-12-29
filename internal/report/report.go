@@ -11,12 +11,12 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/shirzady1934/kubectl-throttle/internal/hist"
 	"github.com/shirzady1934/kubectl-throttle/internal/session"
 	"github.com/shirzady1934/kubectl-throttle/internal/suggest"
+	"github.com/shirzady1934/kubectl-throttle/internal/ui"
 	"github.com/shirzady1934/kubectl-throttle/internal/wire"
 )
 
@@ -299,6 +299,16 @@ func ms(ns float64) string {
 	return fmt.Sprintf("%.1fms", ns/1e6)
 }
 
+// throttled formats a throttled time: exact below a second, to the
+// millisecond above, where µs no longer matter to a reader.
+func throttled(us int64) time.Duration {
+	d := time.Duration(us) * time.Microsecond
+	if d >= time.Second {
+		return d.Round(time.Millisecond)
+	}
+	return d
+}
+
 // Print writes the report as a table or JSON.
 func (r *Report) Print(w io.Writer, format string) error {
 	if format == "json" {
@@ -306,72 +316,104 @@ func (r *Report) Print(w io.Writer, format string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(r)
 	}
-	fmt.Fprintf(w, "Session %s, %s, %s counted, budget %.0f%% of the tail.\n\n", r.Session, r.Workload, r.Window, r.MaxShare*100)
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "CONTAINER\tPORT\tREQUESTS\tP50\tP99\tTHROTTLE SHARE OF P99\tVERDICT")
+	head := ui.Section{Title: "kubectl-throttle observe"}
+	head.KV([2]string{"Workload", r.Workload}, [2]string{"Session", r.Session},
+		[2]string{"Counted", r.Window}, [2]string{"Budget", fmt.Sprintf("suspect at %.0f%% or more of the p99 tail in throttled runs", r.MaxShare*100)})
+	ports := ui.Section{Title: "Ports"}
+	var rows [][]string
 	for _, p := range r.Ports {
 		port := fmt.Sprint(p.Port)
 		if p.TLSFirst {
-			port += " (TLS first windows)"
+			port += " TLS"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%.1f%%\t%s\n", p.Container, port, p.Requests, ms(p.P50Ns), ms(p.P99Ns), p.Share*100, p.Verdict)
+		rows = append(rows, []string{p.Container, port, fmt.Sprint(p.Requests), ms(p.P50Ns), ms(p.P99Ns),
+			fmt.Sprintf("%.1f%%", p.Share*100), ui.Mark(p.Verdict)})
 	}
-	_ = tw.Flush()
+	ports.Table([]string{"CONTAINER", "PORT", "REQUESTS", "P50", "P99", "THROTTLED P99", "VERDICT"}, rows, 2, 3, 4, 5)
+	if len(rows) > 0 {
+		ports.Blank()
+		ports.Add("THROTTLED P99: the share of the p99 tail's time that overlapped throttled runs.")
+		for _, p := range r.Ports {
+			if p.TLSFirst {
+				ports.Add("TLS: the first windows of TLS connections (handshake included), kept apart.")
+				break
+			}
+		}
+	} else {
+		ports.Add("No requests were measured.")
+	}
+	out := []ui.Section{head, ports}
 	for _, p := range r.Ports {
 		s := p.Suggestion
 		if s == nil {
 			continue
 		}
-		fmt.Fprintf(w, "\n%s:%d is suspect: %.0f%% of its p99 tail overlaps throttled runs.\n", p.Container, p.Port, p.Share*100)
+		sec := ui.Section{Title: fmt.Sprintf("%s:%d is suspect", p.Container, p.Port)}
+		sec.Add("%.1f%% of its p99 tail overlaps throttled runs (budget %.0f%%).", p.Share*100, r.MaxShare*100)
 		switch {
 		case s.CantTell:
-			fmt.Fprintf(w, "  Suggested limit: can't tell (%s).\n", s.Reason)
+			sec.KV([2]string{"Suggested limit", "can't tell (" + s.Reason + ")"})
 		case s.Suggested != nil:
-			fmt.Fprintf(w, "  Suggested limit (estimate): %dm → predicted share %.1f%%, p99 %s → %s.\n",
-				s.Suggested.MilliCPU, s.Suggested.Share*100, ms(p.P99Ns), ms(s.Suggested.P99Ns))
+			sec.KV([2]string{"Suggested limit", fmt.Sprintf("%dm (estimate)", s.Suggested.MilliCPU)},
+				[2]string{"Predicted", fmt.Sprintf("throttled share %.1f%%, p99 %s → %s", s.Suggested.Share*100, ms(p.P99Ns), ms(s.Suggested.P99Ns))})
 		}
 		if s.NoWaitShare > 0 {
-			fmt.Fprintf(w, "  %.0f%% of the throttled time had no waiting CPU and is kept as is (conservative).\n", s.NoWaitShare*100)
+			sec.Add("%.1f%% of the throttled time had no waiting CPU and is kept as is (conservative).", s.NoWaitShare*100)
 		}
 		if s.LowConfidence {
-			fmt.Fprintln(w, "  Low confidence: nohz_full CPUs on a kernel before 6.6.")
+			sec.Add("Low confidence: nohz_full CPUs on a kernel before 6.6.")
 		}
-		fmt.Fprintln(w, "  Run trial to measure the effect; this is a bound, not proof.")
-	}
-	if r.TrialCommand != "" {
-		fmt.Fprintf(w, "\nNext: %s\n", r.TrialCommand)
+		sec.Add("This is a bound, not proof: run trial to measure the effect.")
+		out = append(out, sec)
 	}
 	for _, c := range r.Containers {
-		fmt.Fprintf(w, "\n%s: %d throttled periods (%s throttled), %d throttled runs (%d missed); connections %d new, %d adopted; %d health checks excluded, %d too long, %d without a response.\n",
-			c.Name, c.ThrottledPeriods, time.Duration(c.ThrottledUs)*time.Microsecond, c.Runs, c.MissedRuns,
-			c.Coverage.NewConns, c.Coverage.Adopted, c.Coverage.HealthExcluded, c.Coverage.TooLong, c.Coverage.NoSend)
+		sec := ui.Section{Title: "Container " + c.Name}
+		kv := [][2]string{
+			{"Throttled", fmt.Sprintf("%d periods, %s in total", c.ThrottledPeriods, throttled(c.ThrottledUs))},
+			{"Throttled runs", fmt.Sprintf("%d (%d missed)", c.Runs, c.MissedRuns)},
+			{"Connections", fmt.Sprintf("%d new, %d adopted", c.Coverage.NewConns, c.Coverage.Adopted)},
+			{"Left out", fmt.Sprintf("%d health checks, %d too long, %d without a response", c.Coverage.HealthExcluded, c.Coverage.TooLong, c.Coverage.NoSend)},
+		}
 		if len(c.Restarted) > 0 {
-			fmt.Fprintf(w, "  partial: restarted in %s\n", strings.Join(c.Restarted, ", "))
+			kv = append(kv, [2]string{"Partial", "restarted in " + strings.Join(c.Restarted, ", ")})
 		}
 		if c.Coverage.HookGaps > 0 {
-			fmt.Fprintf(w, "  %d requests left out at hook gaps (see the warnings).\n", c.Coverage.HookGaps)
+			kv = append(kv, [2]string{"Hook gaps", fmt.Sprintf("%d requests left out (see the notes)", c.Coverage.HookGaps)})
 		}
-	}
-	for _, p := range r.Ports {
-		if p.P99UpperNs > 0 {
-			fmt.Fprintf(w, "%s:%d: if every left-out request was slower than all measured ones, p99 would be %s.\n",
-				p.Container, p.Port, ms(p.P99UpperNs))
+		for _, p := range r.Ports {
+			if p.Container == c.Name && p.P99UpperNs > 0 {
+				kv = append(kv, [2]string{fmt.Sprintf("p99 bound :%d", p.Port), fmt.Sprintf("%s if every left-out request was slower than all measured ones", ms(p.P99UpperNs))})
+			}
 		}
+		sec.KV(kv...)
+		out = append(out, sec)
 	}
+	notes := ui.Section{Title: "Notes"}
 	if r.Approximate {
-		fmt.Fprintln(w, "\nTotals are approximate: see the warnings.")
+		notes.Add("! Totals are approximate: see the warnings.")
 	}
 	for _, n := range slices.Sorted(maps.Keys(r.NotCovered)) {
-		fmt.Fprintf(w, "\nNode %s not covered: %s\n", n, r.NotCovered[n])
+		notes.Add("! Node %s not covered: %s", n, r.NotCovered[n])
 	}
 	for _, s := range r.Targets {
-		fmt.Fprintf(w, "Target: %s\n", s)
+		notes.Add("! Target: %s", s)
 	}
 	for _, s := range r.Skipped {
-		fmt.Fprintf(w, "Skipped: %s\n", s)
+		notes.Add("· Skipped: %s", s)
 	}
 	for _, s := range r.Warnings {
-		fmt.Fprintf(w, "Warning: %s\n", s)
+		notes.Add("! Warning: %s", s)
+	}
+	if !notes.Empty() {
+		out = append(out, notes)
+	}
+	ui.Print(w, out...)
+	switch {
+	case strings.HasPrefix(r.TrialCommand, "kubectl "):
+		// Outside any box and unwrapped, so it pastes as one command.
+		fmt.Fprintf(w, "\nNext, measure the suggested limit:\n  %s\n", r.TrialCommand)
+	case r.TrialCommand != "": // why no trial is possible
+		fmt.Fprintf(w, "\nNext: %s\n", r.TrialCommand)
 	}
 	return nil
 }

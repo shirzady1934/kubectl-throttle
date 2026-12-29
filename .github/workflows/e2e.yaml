@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The kind e2e suite (test/e2e/suite) on the runner's own kernel: a 3-node
+# kind cluster, the probe and workload images in a local registry, the
+# policy and roles installed by the suite. ci.yaml runs phase A on every
+# push; e2e-weekly.yaml runs the timing-sensitive phases B and C. Private
+# repositories get 2-vCPU runners, so the callers keep -parallel low.
+name: e2e
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: names the log artifact (one per caller job)
+        type: string
+        required: true
+      run:
+        description: go test -run pattern
+        type: string
+        required: true
+      parallel:
+        type: number
+        required: true
+      timeout-minutes:
+        description: for the job; the suite gets 20 less, so its logs are saved
+        type: number
+        required: true
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failing go test fails the tee pipeline
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: false} # no cache a release run could restore
+      - name: tools
+        env:
+          KIND_VERSION: v0.33.0
+          KUBECTL_VERSION: v1.37.4
+        run: |
+          go install "sigs.k8s.io/kind@${KIND_VERSION}"
+          curl -fsSLo /tmp/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          # Pinned here, not read from the host that serves the binary.
+          echo "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8  /tmp/kubectl" | sha256sum --check
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+      - name: node limits
+        # Three kind nodes run out of inotify instances at the default 128.
+        run: sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+      - name: cluster
+        run: CLUSTER=kt test/e2e/cluster.sh
+      - name: suite
+        env:
+          KT_CONTEXT: kind-kt
+          RUN: ${{ inputs.run }}
+          PARALLEL: ${{ inputs.parallel }}
+          JOB_MINUTES: ${{ inputs.timeout-minutes }}
+        run: go test -tags e2e ./test/e2e/suite -run "$RUN" -v -count=1 -timeout "$((JOB_MINUTES - 20))m" -parallel "$PARALLEL" 2>&1 | tee e2e.log
+      - name: cluster logs
+        if: failure() || cancelled()
+        run: kind export logs --name kt kind-logs
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-logs-${{ inputs.name }}-${{ github.run_attempt }}
+          path: |
+            e2e.log
+            kind-logs/
+          retention-days: 7

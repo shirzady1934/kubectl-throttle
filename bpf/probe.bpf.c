@@ -623,6 +623,14 @@ static __always_inline void put(struct run_cfg *c, struct sock_state *ss, __u64 
 			return;
 		}
 	}
+	/* Bound the index again right at the access, for the verifier only:
+	 * the clamp at the top already holds, so this never returns. Verifiers
+	 * before 6.6 lose that bound by here and reject the program as an
+	 * unbounded map access (seen on 5.15 and 6.1 in on_sendpages). The
+	 * barrier keeps clang from dropping the check as redundant. */
+	barrier_var(bucket);
+	if (bucket >= NBUCKETS)
+		return;
 	__sync_fetch_and_add(&h->count[bucket], (__u64)dcount);
 	__sync_fetch_and_add(&h->exposure[bucket], (__u64)dexp);
 	/* Recheck: the read of this slot starts at block + 2 plus a grace. */

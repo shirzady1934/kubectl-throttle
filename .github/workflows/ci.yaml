@@ -96,6 +96,6 @@ jobs:
           # No "$" here: the action passes cmd through an unquoted heredoc,
           # so it would expand on the runner. lvh runs QEMU with sudo.
           cmd: |
-            sysctl -w kernel.kptr_restrict=1 && KT_CHECK=0 bash /host/test/kernels/vm-inner.sh /host/bin/kt
+            sysctl -w kernel.kptr_restrict=1 && bash /host/test/kernels/vm-inner.sh /host/bin/kt
       - name: check
         run: python3 -I test/kernels/check.py bin/kt/report.json bin/kt/client.json

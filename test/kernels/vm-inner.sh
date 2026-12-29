@@ -54,8 +54,5 @@ if (( probe_rc != 0 )); then
   exit 1
 fi
 
-# The assertions need python3; the CI image may not have it, so CI runs
-# check.py on the runner instead (KT_CHECK=0).
-if [[ "${KT_CHECK:-1}" == 1 ]]; then
-  python3 -I "${DIR}/check.py" "${DIR}/report.json" "${DIR}/client.json"
-fi
+# The caller checks the results with test/kernels/check.py on its host:
+# the guest may have no python3.

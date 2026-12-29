@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The plugin release, on a vX.Y.Z tag, after release-probe: the probe digest
+# in internal/jobspec must be a real image that release-probe signed, and
+# deploy/install.yaml must allow it. The build runs with a read-only token;
+# only the publish job, which runs no repo code, can write.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yaml
+
+  build:
+    needs: ci
+    runs-on: ubuntu-24.04
+    outputs:
+      probe: ${{ steps.probe.outputs.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: false}
+      - name: tag is a version
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag $GITHUB_REF_NAME" >&2; exit 1; }'
+      - name: probe digest is released
+        id: probe
+        run: |
+          ref=$(sed -n -E 's/^var DefaultImage = "(.*)"$/\1/p' internal/jobspec/jobspec.go)
+          [[ "$ref" =~ @sha256:[0-9a-f]{64}$ && "$ref" != *@sha256:0000000000000000000000000000000000000000000000000000000000000000 ]] \
+            || { echo "DefaultImage is not a released digest: $ref (run hack/set-probe-digest.sh)" >&2; exit 1; }
+          allowed=$(sed -n -E 's/^  allowed: "(.*)"$/\1/p' deploy/install.yaml)
+          [[ " $allowed " == *" $ref "* ]] || { echo "deploy/install.yaml does not allow $ref" >&2; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: probe image is signed by release-probe on a probe tag
+        env:
+          REF: ${{ steps.probe.outputs.ref }}
+        run: |
+          cosign verify "$REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp '^https://github\.com/shirzady1934/kubectl-throttle/\.github/workflows/release-probe\.yaml@refs/tags/probe/v' \
+            > /dev/null
+      - name: build
+        run: |
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${target%/*} arch=${target#*/} ext=
+            [[ $os == windows ]] && ext=.exe
+            dir="dist/kubectl-throttle_${GITHUB_REF_NAME}_${os}_${arch}"
+            mkdir "$dir"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "$dir/kubectl-throttle$ext" ./cmd/kubectl-throttle
+            cp LICENSE README.md "$dir/"
+            tar -C dist -czf "$dir.tar.gz" "$(basename "$dir")"
+            rm -r "$dir"
+          done
+          cp deploy/install.yaml deploy/rbac.yaml dist/
+          (cd dist && sha256sum -- * > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: {name: dist, path: dist/, if-no-files-found: error}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the GitHub release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: dist, path: dist}
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.build.outputs.probe }}
+        run: |
+          pre=()
+          [[ "$GITHUB_REF_NAME" == *-* ]] && pre=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" "${pre[@]}" \
+            --notes "Probe image: \`$REF\` (signed by the release-probe workflow; verify with cosign). Apply \`install.yaml\` before running the plugin; when upgrading, keep the previous digest in \`probe-images.allowed\` until every user has upgraded (docs/rbac.md)."

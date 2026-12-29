@@ -45,8 +45,8 @@ kubectl apply -f deploy/rbac.yaml      # roles; read docs/rbac.md before binding
 go install github.com/shirzady1934/kubectl-throttle/cmd/kubectl-throttle@latest
 ```
 
-Requirements: Kubernetes ≥ 1.30 (≥ 1.35 for `trial`), cgroup v2 nodes with BTF, x86-64 kernels ≥ 5.15 or arm64
-≥ 6.0. The probe needs `CAP_BPF` and `CAP_PERFMON`; the policy in `deploy/install.yaml` admits nothing else in its
+Requirements: Kubernetes ≥ 1.30 (≥ 1.35 for `trial`), cgroup v2 nodes with BTF, x86-64 kernels ≥ 5.15 (arm64
+nodes are not covered yet: the probe image is amd64-only until the arm64 kernel jobs run). The probe needs `CAP_BPF` and `CAP_PERFMON`; the policy in `deploy/install.yaml` admits nothing else in its
 namespace. See [docs/rbac.md](docs/rbac.md) for who should hold which role.
 
 ## How it works

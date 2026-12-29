@@ -28,8 +28,11 @@ loadcheck:
 	CGO_ENABLED=0 $(GO) build -o bin/loadcheck ./hack/loadcheck
 	sudo bin/loadcheck
 
+# A local probe image for testing (loaded into docker, never pushed).
+# Released images come only from the release-probe workflow, which signs
+# them; see docs/design.md, Release and versioning.
 image:
-	docker buildx build --platform linux/amd64,linux/arm64 -t $(IMAGE):$(VERSION) --push .
+	docker buildx build --platform linux/amd64 -t $(IMAGE):$(VERSION) --load .
 
 clean:
 	rm -rf bin

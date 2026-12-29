@@ -459,7 +459,7 @@ values), so it belongs to the platform team; teams that need isolation get separ
 - **trial**: observe, plus patch `pods/resize` in the target namespace and create/update/delete Leases in the tool
   namespace. `cleanup` needs this role; `patch` needs only observe.
 The eBPF programs read timings, socket state, cgroup IDs, and peer addresses only for the in-kernel health-check
-comparison. The image is multi-arch, has an SBOM and is cosign-signed; `--image` must be a digest reference, and a
+comparison. The image is amd64-only until the arm64 kernel jobs run, has an SBOM and provenance and is cosign-signed (keyless, by the release-probe workflow); `--image` must be a digest reference, and a
 non-default one must be added to the policy's allowed digests.
 
 ## Support floor
@@ -469,8 +469,11 @@ in tracing programs (5.12); arm64 ≥ 6.0 (BPF trampolines for fentry/fexit). RH
 Linux 2 on its 5.10 kernel is not (its 5.15 kernel is).
 
 ## Release and versioning
-The probe image is built, signed and pushed first; then the release notes give the new digest to add to the policy's
-allowed digests; then the plugin release that embeds it; the Krew manifest last. The CLI refuses a probe whose schema
+The probe image is built, signed and pushed first (a `probe/vX.Y.Z` tag runs `release-probe`); then
+`hack/set-probe-digest.sh` puts its digest into `jobspec.DefaultImage` and the policy's allowed digests, committed; then
+the plugin release (a `vX.Y.Z` tag runs `release`, which refuses an unset digest or one `release-probe` did not sign);
+the Krew manifest last. The first release-probe run creates the GHCR package as private: make it public before
+the plugin release, whose `cosign verify` and every cluster pull it anonymously. The CLI refuses a probe whose schema
 major version differs. CI pins the clang used by `bpf2go`.
 
 ## Repository layout
@@ -783,5 +786,5 @@ Where the code knowingly differs from the text above, and why:
   over the whole session, every port, as the gaps are counted.
 
 Not yet done, and so not claimed: the ground-truth, A/A calibration and A/B coverage runs (Verification); the arm64,
-distro and GCC-built 7.x kernel jobs; cosign signing and the SBOM; the real probe image digest in
-`jobspec.DefaultImage` and `deploy/install.yaml`. The first release does these before Krew.
+distro and GCC-built 7.x kernel jobs; the arm64 probe image; a first run of the release workflows, which gives the real
+probe image digest in `jobspec.DefaultImage` and `deploy/install.yaml`. The first release does these before Krew.

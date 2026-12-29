@@ -1,17 +1,36 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_call: # the release workflows run the whole CI before they publish
 permissions:
   contents: read
 jobs:
   unit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: {go-version-file: go.mod}
-      - run: go vet ./...
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: false} # no cache a release run could restore
+      - run: go vet ./... && go vet -tags e2e ./...
       - run: go test -race ./...
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: false} # no cache a release run could restore
+      - name: gofmt
+        run: |
+          out=$(git ls-files -z '*.go' ':!internal/bpfobj' | xargs -0 gofmt -l)
+          [[ -z "$out" ]] || { echo "not gofmt'ed: $out" >&2; exit 1; }
+      - run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./... && go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 -tags e2e ./...
+      # shellcheck is preinstalled on the runner image.
+      - run: git ls-files -z '*.sh' | xargs -0 shellcheck
 
   bpf-object:
     # The committed eBPF object must match its source. It is built with the
@@ -20,7 +39,8 @@ jobs:
     container: registry.fedoraproject.org/fedora:45
     steps:
       - run: dnf install -y clang golang git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: go generate ./internal/bpfobj && git diff --exit-code -- internal/bpfobj
 
@@ -35,11 +55,12 @@ jobs:
       matrix:
         kernel: ["5.15-20260101.000000", "6.1-20260101.000000", "6.6-20260101.000000", "6.12-20260101.000000", "6.18-20260101.000000", "7.3-20260101.000000"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: {go-version-file: go.mod}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: false} # no cache a release run could restore
       - run: CGO_ENABLED=0 go build -o bin/loadcheck ./hack/loadcheck
-      - uses: cilium/little-vm-helper@v0.0.23
+      - uses: cilium/little-vm-helper@e87948476ca97050b1f149ab2aec379d0de19b84 # v0.0.23
         with:
           test-name: loadcheck
           image: kind

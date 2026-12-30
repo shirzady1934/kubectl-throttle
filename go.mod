@@ -12,6 +12,7 @@ require (
 	k8s.io/cli-runtime v0.38.0
 	k8s.io/client-go v0.38.0
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
+	sigs.k8s.io/yaml v1.6.0
 )
 
 require (
@@ -57,5 +58,4 @@ require (
 	sigs.k8s.io/kustomize/kyaml v0.21.3 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v7 v7.0.1 // indirect
-	sigs.k8s.io/yaml v1.6.0 // indirect
 )

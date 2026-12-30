@@ -31,6 +31,9 @@ import (
 	"github.com/shirzady1934/kubectl-throttle/internal/trial"
 )
 
+// version is set by release builds (make dist): -X main.version=v1.2.3.
+var version = "dev"
+
 type global struct {
 	flags  *genericclioptions.ConfigFlags
 	toolNS string
@@ -79,7 +82,7 @@ func main() {
 	root.PersistentFlags().StringVarP(&g.output, "output", "o", "table", "table or json")
 	root.PersistentFlags().BoolVar(&g.yes, "yes", false, "don't ask before changing anything")
 
-	root.AddCommand(observeCmd(g), trialCmd(g), patchCmd(g), cleanupCmd(g))
+	root.AddCommand(observeCmd(g), trialCmd(g), patchCmd(g), cleanupCmd(g), installCmd(g), uninstallCmd(g), versionCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}

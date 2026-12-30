@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,6 +39,27 @@ func TestA_Policy(t *testing.T) {
 	}
 	live := pods.Items[0]
 	liveName := live["metadata"].(map[string]any)["name"].(string)
+
+	// First, while the probe pod surely still runs (the observe lasts a
+	// minute): checks on a running pod.
+	// An in-place resize of a running probe pod is held to the same limits.
+	// 21m is just above the policy's 20m and fits any node, so only the
+	// policy can refuse it.
+	_, err := kubectlErr("-n", "kubectl-throttle", "patch", "pod", liveName, "--subresource", "resize", "--dry-run=server",
+		"--type", "merge", "-p", `{"spec":{"containers":[{"name":"probe","resources":{"requests":{"cpu":"21m","memory":"64Mi"},"limits":{"memory":"128Mi"}}}]}}`)
+	if err == nil {
+		t.Errorf("a resize of probe pod %s to a 21m CPU request was admitted", liveName)
+	} else if !strings.Contains(err.Error(), "kubectl-throttle-probe") {
+		t.Errorf("resize denied, but not by the policy: %v", err)
+	}
+
+	// Ephemeral containers are refused on a running probe pod.
+	_, err = kubectlErr("-n", "kubectl-throttle", "debug", liveName, "--image", probeImage, "--target", "probe", "--", "/probe")
+	if err == nil {
+		t.Errorf("an ephemeral container was added to probe pod %s", liveName)
+	} else if !strings.Contains(err.Error(), "ephemeral containers are not allowed") {
+		t.Errorf("ephemeral container denied, but not by the policy: %v", err)
+	}
 	base := func() map[string]any {
 		b, _ := json.Marshal(live)
 		var p map[string]any
@@ -172,22 +194,6 @@ func TestA_Policy(t *testing.T) {
 		}
 	}
 
-	// An in-place resize of a running probe pod is held to the same limits.
-	_, err := kubectlErr("-n", "kubectl-throttle", "patch", "pod", liveName, "--subresource", "resize", "--dry-run=server",
-		"--type", "merge", "-p", `{"spec":{"containers":[{"name":"probe","resources":{"requests":{"cpu":"8","memory":"64Mi"},"limits":{"memory":"128Mi"}}}]}}`)
-	if err == nil {
-		t.Errorf("a resize of probe pod %s to an 8 CPU request was admitted", liveName)
-	} else if !strings.Contains(err.Error(), "kubectl-throttle-probe") {
-		t.Errorf("resize denied, but not by the policy: %v", err)
-	}
-
-	// Ephemeral containers are refused on a running probe pod.
-	_, err = kubectlErr("-n", "kubectl-throttle", "debug", liveName, "--image", probeImage, "--target", "probe", "--", "/probe")
-	if err == nil {
-		t.Errorf("an ephemeral container was added to probe pod %s", liveName)
-	} else if !strings.Contains(err.Error(), "ephemeral containers are not allowed") {
-		t.Errorf("ephemeral container denied, but not by the policy: %v", err)
-	}
 	o.result(t)
 }
 
@@ -287,4 +293,48 @@ current-context: sa
 		t.Fatal(err)
 	}
 	return path
+}
+
+// install and uninstall as a cluster-admin runs them, without changing the
+// shared test cluster: --print needs no cluster, --dry-run reaches the API
+// server and its admission, and uninstall --dry-run names every object.
+func TestA_InstallCommands(t *testing.T) {
+	t.Parallel()
+	out, _, err := kt(t, "install", "--print", "--bind-group", "sre")
+	if err != nil {
+		t.Fatalf("install --print: %v", err)
+	}
+	for _, want := range []string{"kind: ValidatingAdmissionPolicy", "  allowed: \"" + probeImage + "\"",
+		"kind: ClusterRoleBinding", "name: sre"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install --print lacks %q", want)
+		}
+	}
+	// Without a kubeconfig too.
+	cmd := exec.Command(bin, "install", "--print", "--image", probeImage)
+	cmd.Env = append(os.Environ(), "KUBECONFIG=/nonexistent")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("install --print without a cluster: %v\n%s", err, b)
+	}
+
+	out, _, err = kt(t, "install", "--dry-run")
+	if err != nil {
+		t.Fatalf("install --dry-run: %v", err)
+	}
+	if strings.Count(out, "applied (dry run)") < 8 {
+		t.Errorf("install --dry-run applied too little:\n%s", out)
+	}
+
+	out, _, err = kt(t, "uninstall", "--dry-run")
+	if err != nil {
+		t.Fatalf("uninstall --dry-run: %v", err)
+	}
+	for _, want := range []string{"Namespace kubectl-throttle deleted (dry run)", "ValidatingAdmissionPolicy kubectl-throttle-probe deleted (dry run)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("uninstall --dry-run lacks %q:\n%s", want, out)
+		}
+	}
+	if _, err := kubectlErr("get", "namespace", "kubectl-throttle"); err != nil {
+		t.Errorf("a dry run deleted the namespace: %v", err)
+	}
 }

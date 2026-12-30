@@ -6,6 +6,7 @@ package suite
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -160,6 +161,14 @@ spec:
           image: {{.Image}}
           command: ["/ktwl", "load"{{range .L.Args}}, "{{.}}"{{end}}]
           resources: {requests: {cpu: 50m, memory: 32Mi}}
+          {{- if not .Always}}
+          # Started once the control server listens: with -dial-early that is
+          # after every connection is open, which a slow node can delay. Exec,
+          # since it listens on 127.0.0.1 only; a startup probe, so the exec
+          # stops after the first success instead of running every second
+          # during the counting window.
+          startupProbe: {exec: {command: ["/ktwl", "ctl", "ping"]}, periodSeconds: 1, timeoutSeconds: 5, failureThreshold: 300}
+          {{- end}}
 `))
 
 func render(tpl *template.Template, data map[string]any) string {
@@ -188,6 +197,7 @@ func (s Server) deploy(t *testing.T) {
 // deploy applies a load generator and waits until it is ready.
 func (l Load) deploy(t *testing.T) {
 	t.Helper()
-	apply(t, render(loadTpl, map[string]any{"L": l}))
+	// A -always load never starts its control server, so it gets no probe.
+	apply(t, render(loadTpl, map[string]any{"L": l, "Always": slices.Contains(l.Args, "-always")}))
 	rollout(t, l.NS, "deployment/"+l.Name)
 }

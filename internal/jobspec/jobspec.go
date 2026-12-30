@@ -34,13 +34,22 @@ const (
 	TTLSeconds    = 3600 // the --session rebuild window
 )
 
-// DefaultImage is the signed probe image; releases replace the digest.
+// DefaultImage is the probe image of this build. Release builds set it to
+// the image the release signed (make dist: -X …/jobspec.DefaultImage=ref);
+// other builds keep the all-zero placeholder digest, which no node can pull.
 var DefaultImage = "ghcr.io/shirzady1934/kubectl-throttle-probe@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
-// ValidateImage requires a digest reference, so a mirror can't swap it.
+// placeholderDigest is DefaultImage's digest in a build no release made.
+const placeholderDigest = "@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+// ValidateImage requires a digest reference, so a mirror can't swap it, and
+// a released one.
 func ValidateImage(img string) error {
-	if !strings.Contains(img, "@sha256:") {
+	switch {
+	case !strings.Contains(img, "@sha256:"):
 		return fmt.Errorf("image %q must be a digest reference (…@sha256:…)", img)
+	case strings.HasSuffix(img, placeholderDigest):
+		return fmt.Errorf("this build has no released probe image: pass --image ref@sha256:… (kubectl throttle version)")
 	}
 	return nil
 }

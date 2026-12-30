@@ -40,8 +40,14 @@ func TestJobMatchesPolicyAssumptions(t *testing.T) {
 	if *j.Spec.BackoffLimit != 0 || *j.Spec.TTLSecondsAfterFinished != TTLSeconds {
 		t.Fatal("job")
 	}
-	if ValidateImage("repo:tag") == nil || ValidateImage(DefaultImage) != nil {
+	released := "ghcr.io/x/probe@sha256:" + strings.Repeat("ab", 32)
+	if ValidateImage("repo:tag") == nil || ValidateImage(released) != nil {
 		t.Fatal("image validation")
+	}
+	// A build no release made has the placeholder digest: refused, with a
+	// hint, before any Job is made.
+	if err := ValidateImage(DefaultImage); err == nil || !strings.Contains(err.Error(), "--image") {
+		t.Fatalf("placeholder image: %v", err)
 	}
 	// The install YAML pins the same names.
 	b, err := os.ReadFile("../../deploy/install.yaml")

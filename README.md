@@ -72,21 +72,101 @@ $ kubectl throttle patch deploy/api -n demo -f deploy.yaml --limit 1 --write
 | `trial <workload> --limit X` | asks first; then one Lease, probe Jobs, and an in-place raise of half the pods, reverted at the end |
 | `patch <workload> -f <file> --limit X` | nothing: prints the diff; writes the local file with `--write` |
 | `cleanup` | deletes finished probe Jobs past their 1h rebuild window and stale trial Leases; reverts trials whose CLI died |
+| `install [--bind-group g]… [--bind-user u]… [--print]` | the cluster side, as cluster-admin (Install below) |
+| `uninstall [--dry-run]` | deletes what `install` made, with any running probe |
+| `version` | nothing: prints the plugin version and the probe image it runs |
 
 Verdicts: `not enough data` (under 10,000 requests), `suspect` (at or above `--max-share`, default 10% of the p99
 tail in throttled runs), `minor` (≥ 1%), `clear`. A suspect verdict is a bound, not proof: `trial` measures.
 
 ## Install
 
-```
-kubectl apply -f deploy/install.yaml   # the dedicated namespace and its admission policy
-kubectl apply -f deploy/rbac.yaml      # roles; read docs/rbac.md before binding them
-go install github.com/shirzady1934/kubectl-throttle/cmd/kubectl-throttle@latest
+You need Kubernetes 1.30 or later (1.35 for `trial`), and cluster-admin once, to install the namespace and its
+admission policy. After that, running sessions needs only the roles in `rbac.yaml`. Check the requirements below
+first.
+
+**1. The plugin**, on each machine that runs sessions. With [Krew](https://krew.sigs.k8s.io/), add this repository
+as a plugin index once, then install from it (the index serves releases from v0.1.0 on). `kubectl krew upgrade` gets
+later releases; a cluster-admin then runs the new release's `kubectl throttle install` (step 2): until then the new
+plugin's probes are refused.
+
+```sh
+kubectl krew index add throttle https://github.com/shirzady1934/kubectl-throttle.git
+kubectl krew install throttle/throttle
+kubectl throttle version
 ```
 
-Requirements: Kubernetes ≥ 1.30 (≥ 1.35 for `trial`), cgroup v2 nodes with BTF, x86-64 kernels ≥ 5.15 (arm64
-nodes are not covered yet: the probe image is amd64-only until the arm64 kernel jobs run). The probe needs `CAP_BPF` and `CAP_PERFMON`; the policy in `deploy/install.yaml` admits nothing else in its
-namespace. See [docs/rbac.md](docs/rbac.md) for who should hold which role.
+Without Krew, pick a version from the [releases](https://github.com/shirzady1934/kubectl-throttle/releases) and your
+platform (`linux` or `darwin`, with `amd64` or `arm64`). On Linux and macOS:
+
+```sh
+VERSION=v0.1.0 PLATFORM=linux_amd64
+BASE=https://github.com/shirzady1934/kubectl-throttle/releases/download/$VERSION
+NAME=kubectl-throttle_${VERSION}_${PLATFORM}
+curl -fsSLO "$BASE/$NAME.tar.gz" &&
+  curl -fsSL "$BASE/SHA256SUMS" | grep " $NAME.tar.gz\$" | sha256sum -c - &&
+  tar -xzf "$NAME.tar.gz" &&
+  sudo install "$NAME/kubectl-throttle" /usr/local/bin/ &&
+  kubectl throttle version
+```
+
+Each step runs only if the one before it worked, so a failed download or checksum stops before `sudo`. The last
+command prints the version and the probe image the plugin runs. On macOS, use `shasum -a 256 -c -` for
+`sha256sum -c -`; an archive downloaded with a browser instead of `curl` is quarantined: run
+`xattr -d com.apple.quarantine kubectl-throttle` once. On Windows, download
+`kubectl-throttle_<version>_windows_amd64.tar.gz` and `SHA256SUMS`, compare `certutil -hashfile <archive> SHA256` with
+its line, unpack it with `tar -xzf <archive>`, and put `kubectl-throttle.exe` on your `PATH`.
+
+**2. The cluster side**, once per cluster, by a cluster-admin with the plugin. It applies the `kubectl-throttle`
+namespace, the admission policy that admits only this release's probe image there, and the roles, and binds the
+observe roles to the group (or `--bind-user`) that will run sessions. Grant them only to people you would trust with
+node root ([docs/rbac.md](docs/rbac.md) says why); the trial role is bound per target namespace, by hand:
+
+```sh
+kubectl throttle install --bind-group your-group
+# only for trial: in each namespace it may resize, and the trial lock
+kubectl create rolebinding kubectl-throttle-trial-your-group -n your-app-namespace \
+  --clusterrole kubectl-throttle-trial --group your-group
+kubectl create rolebinding kubectl-throttle-trial-your-group -n kubectl-throttle \
+  --role kubectl-throttle-trial --group your-group
+```
+
+Running `install` again with another `--bind-group` adds that group; nobody loses access. After a plugin upgrade, run
+it again: the new release's image is allowed next to the earlier ones, so plugins not yet upgraded keep working.
+`--dry-run` sends the manifests to the API server as a dry run. For GitOps, `--print` writes them, and each release
+attaches the same `install.yaml` and `rbac.yaml`; use either `install` or GitOps, not both. Those files allow only
+their release's image and bind only the subjects given: when upgrading with GitOps, keep the earlier images in
+`probe-images.allowed` until every plugin is upgraded.
+
+**3. A first session:**
+
+```sh
+kubectl throttle observe deploy/api -n your-app-namespace --for 5m
+```
+
+The probe image is pulled from ghcr.io by the digest `kubectl throttle version` prints. If your nodes pull from a
+mirror, copy the image with a tool that keeps its digest (`crane copy`, `skopeo copy --preserve-digests`), run
+`kubectl throttle install --image <mirror>/kubectl-throttle-probe@sha256:<that digest>` to allow it, and pass the same
+`--image` to every command.
+
+**Uninstall**, by a cluster-admin: `cleanup` reverts any trial whose CLI died and removes finished Jobs; `uninstall`
+then deletes the observe bindings, the namespace (with any running probe and the trial lock binding), the policy and
+the roles, in that order, so the namespace is never left without its policy. It asks first, and refuses while a trial
+Lease exists.
+
+```sh
+kubectl throttle cleanup
+kubectl throttle uninstall
+```
+
+## Requirements
+
+- Kubernetes ≥ 1.30; `trial` needs ≥ 1.35 (in-place pod resize).
+- Linux nodes with cgroup v2 and BTF, x86-64 kernels ≥ 5.15. CI loads the probe and measures a throttled server on
+  5.15, 6.1, 6.6, 6.12, 6.18, 7.2 and bpf-next (little-vm-helper's kernels); the e2e suite runs on 7.3. arm64 nodes
+  are not covered yet: the probe image is amd64-only until arm64 kernels are tested, and such nodes are reported as
+  not covered.
+- The probe needs only `CAP_BPF` and `CAP_PERFMON`; the policy admits nothing else in its namespace.
 
 ## How it works
 
@@ -95,21 +175,29 @@ container, the time spent inside throttled runs; socket hooks time each server-s
 to its last write; each request's exposure is the throttled time inside its window, aggregated in the kernel into
 log-linear histograms. Only aggregates leave the node.
 
-## Development
+## Build
 
-```
-make generate   # rebuild the eBPF object (clang)
-make test vet
-make loadcheck  # load and attach on this machine's kernel (root)
+```sh
+make generate                 # rebuild the eBPF object (clang)
+make vet test build
+make loadcheck                # load and attach on this machine's kernel (root)
+test/kernels/vm.sh <vmlinuz>  # the CI kernel check on any kernel, with virtme-ng
+make dist VERSION=v1.2.3 PROBE_IMAGE=<ref@sha256:…>
 ```
 
 `hack/probecheck` runs the probe against any cgroup directory, outside Kubernetes. The end-to-end suite runs on a
 kind cluster (phases A–D; CI runs A on every push, B and C weekly):
 
-```
+```sh
 test/e2e/cluster.sh
 KT_CONTEXT=kind-kt go test -tags e2e ./test/e2e/suite -run '^TestA' -v -timeout 2h -parallel 4
 ```
+
+`make dist` writes the release files, as the release workflow does: the archives (built with `PROBE_IMAGE` as their
+default), `install.yaml` allowing it, `rbac.yaml`, `SHA256SUMS` and the Krew manifest `throttle.yaml`. Pushing a
+`v*` tag runs the whole CI on it and then `.github/workflows/release.yaml`: the signed probe image on ghcr.io, then
+the GitHub release. Copy its `throttle.yaml` to `plugins/throttle.yaml` and commit it: Krew users get the release
+from there.
 
 ## License
 

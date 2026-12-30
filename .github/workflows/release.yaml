@@ -1,9 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The plugin release, on a vX.Y.Z tag, after release-probe: the probe digest
-# in internal/jobspec must be a real image that release-probe signed, and
-# deploy/install.yaml must allow it. The build runs with a read-only token;
-# only the publish job, which runs no repo code, can write.
+# The release, on a vX.Y.Z tag, after the whole CI passed on the tagged commit:
+# the probe image on ghcr.io (amd64, with an SBOM and provenance, signed
+# keyless with cosign), then the plugin archives built with that image's
+# digest as their default, install.yaml allowing it, rbac.yaml, SHA256SUMS and
+# the Krew manifest throttle.yaml, as a GitHub release. Only the image job can
+# push or sign; from the repo it runs only the Dockerfile's build of the probe.
+# The archives are built with a read-only token; only the publish job, which
+# runs no repo code, can write the release.
+#
+# A new ghcr.io package is private, so the first release stops at the pull
+# check: make the package public in its settings, then re-run the failed jobs
+# (not all jobs: that would build a new image with another digest).
 name: release
 on:
   push:
@@ -13,72 +21,113 @@ permissions:
 defaults:
   run:
     shell: bash # -eo pipefail
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/shirzady1934/kubectl-throttle-probe
 jobs:
   ci:
     uses: ./.github/workflows/ci.yaml
 
-  build:
+  image:
     needs: ci
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # keyless signing
     outputs:
-      probe: ${{ steps.probe.outputs.ref }}
+      ref: ${{ steps.ref.outputs.ref }}
+    steps:
+      - name: tag is a version
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag $GITHUB_REF_NAME" >&2; exit 1; }'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          # amd64 only until the arm64 kernel jobs run: an arm64 node then
+          # can't run the image and is reported as not covered.
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          sbom: true
+          provenance: mode=max
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: sign
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - id: ref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no image digest: $DIGEST" >&2; exit 1; }
+          echo "ref=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  dist:
+    needs: image
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: {persist-credentials: false}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: false}
-      - name: tag is a version
-        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag $GITHUB_REF_NAME" >&2; exit 1; }'
-      - name: probe digest is released
-        id: probe
-        run: |
-          ref=$(sed -n -E 's/^var DefaultImage = "(.*)"$/\1/p' internal/jobspec/jobspec.go)
-          [[ "$ref" =~ @sha256:[0-9a-f]{64}$ && "$ref" != *@sha256:0000000000000000000000000000000000000000000000000000000000000000 ]] \
-            || { echo "DefaultImage is not a released digest: $ref (run hack/set-probe-digest.sh)" >&2; exit 1; }
-          allowed=$(sed -n -E 's/^  allowed: "(.*)"$/\1/p' deploy/install.yaml)
-          [[ " $allowed " == *" $ref "* ]] || { echo "deploy/install.yaml does not allow $ref" >&2; exit 1; }
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
-      - name: probe image is signed by release-probe on a probe tag
+      - name: make dist
         env:
-          REF: ${{ steps.probe.outputs.ref }}
+          PROBE_IMAGE: ${{ needs.image.outputs.ref }}
+        run: make dist VERSION="$GITHUB_REF_NAME" PROBE_IMAGE="$PROBE_IMAGE"
+      - name: the plugin runs the signed image
+        env:
+          PROBE_IMAGE: ${{ needs.image.outputs.ref }}
         run: |
-          cosign verify "$REF" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity-regexp '^https://github\.com/shirzady1934/kubectl-throttle/\.github/workflows/release-probe\.yaml@refs/tags/probe/v' \
-            > /dev/null
-      - name: build
-        run: |
-          mkdir dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            os=${target%/*} arch=${target#*/} ext=
-            [[ $os == windows ]] && ext=.exe
-            dir="dist/kubectl-throttle_${GITHUB_REF_NAME}_${os}_${arch}"
-            mkdir "$dir"
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "$dir/kubectl-throttle$ext" ./cmd/kubectl-throttle
-            cp LICENSE README.md "$dir/"
-            tar -C dist -czf "$dir.tar.gz" "$(basename "$dir")"
-            rm -r "$dir"
-          done
-          cp deploy/install.yaml deploy/rbac.yaml dist/
-          (cd dist && sha256sum -- * > SHA256SUMS)
+          tar -xzf "dist/kubectl-throttle_${GITHUB_REF_NAME}_linux_amd64.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/kubectl-throttle_${GITHUB_REF_NAME}_linux_amd64/kubectl-throttle" version | tee "$RUNNER_TEMP/version"
+          grep -qxF "probe image: $PROBE_IMAGE" "$RUNNER_TEMP/version"
+          # The release build's own install path: no --image, this image.
+          "$RUNNER_TEMP/kubectl-throttle_${GITHUB_REF_NAME}_linux_amd64/kubectl-throttle" install --print > "$RUNNER_TEMP/install.yaml"
+          grep -qxF "  allowed: \"$PROBE_IMAGE\"" "$RUNNER_TEMP/install.yaml"
+          grep -qxF "  release: \"$GITHUB_REF_NAME\"" "$RUNNER_TEMP/install.yaml"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: {name: dist, path: dist/, if-no-files-found: error}
 
   publish:
-    needs: build
+    needs: [image, dist]
     runs-on: ubuntu-24.04
     permissions:
       contents: write # create the GitHub release
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: {name: dist, path: dist}
+      - name: anonymous pull check
+        # A release whose probe nobody can pull is not published.
+        env:
+          REF: ${{ needs.image.outputs.ref }}
+        run: |
+          if ! docker buildx imagetools inspect "$REF" > /dev/null; then
+            echo "::error::$REF cannot be pulled anonymously: make the ghcr.io package public, then re-run the failed jobs"
+            exit 1
+          fi
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ needs.build.outputs.probe }}
+          REF: ${{ needs.image.outputs.ref }}
         run: |
           pre=()
           [[ "$GITHUB_REF_NAME" == *-* ]] && pre=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" "${pre[@]}" \
-            --notes "Probe image: \`$REF\` (signed by the release-probe workflow; verify with cosign). Apply \`install.yaml\` before running the plugin; when upgrading, keep the previous digest in \`probe-images.allowed\` until every user has upgraded (docs/rbac.md)."
+          notes="Probe image: \`$REF\` (linux/amd64; signed keyless by this workflow: \`cosign verify $REF --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/shirzady1934/kubectl-throttle/.github/workflows/release.yaml@refs/tags/$GITHUB_REF_NAME\`).
+
+          New install: put \`kubectl-throttle\` from the archive for your platform on your PATH (or use Krew), then a cluster-admin runs \`kubectl throttle install --bind-group <group>\` (README, Install). install.yaml and rbac.yaml are the same manifests, for GitOps: use either install or GitOps, not both. They allow only this release's image: when upgrading with GitOps, keep the earlier images in probe-images.allowed until every plugin is upgraded.
+
+          Upgrade: a cluster-admin runs the new plugin's \`kubectl throttle install\`: it adds this image to the allowed list and keeps the earlier ones.
+
+          Krew: throttle.yaml is this release's Krew manifest; Krew users get it once it is committed as plugins/throttle.yaml."
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" "${pre[@]}" --notes "$notes"

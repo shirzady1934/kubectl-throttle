@@ -3,8 +3,8 @@
 # The kind e2e suite (test/e2e/suite) on the runner's own kernel: a 3-node
 # kind cluster, the probe and workload images in a local registry, the
 # policy and roles installed by the suite. ci.yaml runs phase A on every
-# push; e2e-weekly.yaml runs the timing-sensitive phases B and C. Private
-# repositories get 2-vCPU runners, so the callers keep -parallel low.
+# push; e2e-weekly.yaml runs the timing-sensitive phases B and C. The
+# callers keep -parallel low: three kind nodes share the runner's 4 vCPUs.
 name: e2e
 on:
   workflow_call:

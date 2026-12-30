@@ -11,6 +11,7 @@
 //	ktwl load [flags]           the load generator, idle until told to run
 //	ktwl ctl run <from> <to>    tell the local load generator to run (unix ms)
 //	ktwl ctl report             wait for the run to end and print its result
+//	ktwl ctl ping               exit 0 once the control server listens
 package main
 
 import (
@@ -333,6 +334,10 @@ func load(args []string) error {
 		go l.execute(r)
 		_, _ = io.WriteString(w, "ok\n")
 	})
+	// The load pod's startup probe. The control server starts only after
+	// -dial-early opened every connection, so a test that waits for the pod
+	// to start never calls /run before.
+	http.HandleFunc("/ping", func(w http.ResponseWriter, req *http.Request) { _, _ = io.WriteString(w, "ok") })
 	http.HandleFunc("/report", func(w http.ResponseWriter, req *http.Request) {
 		l.mu.Lock()
 		r := l.cur
@@ -521,7 +526,7 @@ func (l *loader) worker(r *run, tokens <-chan struct{}, c net.Conn) {
 
 func ctl(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ktwl ctl run <fromMs> <toMs> | report")
+		return errors.New("usage: ktwl ctl run <fromMs> <toMs> | report | ping")
 	}
 	var url string
 	switch args[0] {
@@ -532,10 +537,16 @@ func ctl(args []string) error {
 		url = fmt.Sprintf("http://127.0.0.1:9000/run?from=%s&to=%s", args[1], args[2])
 	case "report":
 		url = "http://127.0.0.1:9000/report"
+	case "ping":
+		url = "http://127.0.0.1:9000/ping"
 	default:
 		return fmt.Errorf("unknown ctl %q", args[0])
 	}
-	resp, err := (&http.Client{Timeout: 30 * time.Minute}).Get(url)
+	timeout := 30 * time.Minute // a run blocks until it ends
+	if args[0] == "ping" {
+		timeout = 3 * time.Second
+	}
+	resp, err := (&http.Client{Timeout: timeout}).Get(url)
 	if err != nil {
 		return err
 	}

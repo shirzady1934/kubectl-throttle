@@ -2,9 +2,9 @@
 name: ci
 on:
   push:
-    branches: [master] # tags run CI through the release workflows
+    branches: [master] # tags run CI through the release workflow
   pull_request:
-  workflow_call: # the release workflows run the whole CI before they publish
+  workflow_call: # the release workflow run the whole CI before they publish
 permissions:
   contents: read
 defaults:
@@ -51,7 +51,7 @@ jobs:
   e2e:
     # Phase A of the kind e2e suite against a real cluster on the runner's
     # own kernel: observe on every workload kind, patch, the policy and the
-    # roles. It gates the release workflows, which call this one.
+    # roles. It gates the release workflow, which call this one.
     needs: [unit, bpf-object]
     uses: ./.github/workflows/e2e.yaml
     with: {name: phase-a, run: "^TestA", parallel: 2, timeout-minutes: 90}

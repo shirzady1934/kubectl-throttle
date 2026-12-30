@@ -102,21 +102,11 @@ func setup() (int, error) {
 	if wlImage, err = image("kt-wl", "./test/e2e/ktwl", "/ktwl"); err != nil {
 		return 1, err
 	}
-	inst, err := os.ReadFile(filepath.Join(root, "deploy/install.yaml"))
-	if err != nil {
-		return 1, err
-	}
-	// Allow only the image just built, whatever digests the release put there.
-	re := regexp.MustCompile(`(?m)^  allowed: ".*"$`)
-	if !re.Match(inst) {
-		return 1, fmt.Errorf("deploy/install.yaml has no allowed line")
-	}
-	inst = re.ReplaceAllLiteral(inst, []byte(`  allowed: "`+probeImage+`"`))
-	if _, err := shIn(string(inst), "", "kubectl", "--context", kctx, "apply", "-f", "-"); err != nil {
-		return 1, err
-	}
-	if _, err := shIn(string(rbacYAML()), "", "kubectl", "--context", kctx, "apply", "-f", "-"); err != nil {
-		return 1, err
+	// The cluster side as users install it: the plugin's own install, which
+	// adds the image just built to the allowed list (a dev build has no
+	// released image, so it takes --image).
+	if out, err := sh(root, bin, "--context", kctx, "install", "--image", probeImage); err != nil {
+		return 1, fmt.Errorf("kubectl-throttle install: %w\n%s", err, out)
 	}
 	// A RuntimeClass, so the policy test reaches the policy with one.
 	rc := "apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata: {name: kt-e2e-runc}\nhandler: runc\n"
@@ -178,11 +168,6 @@ func restoreNodes() error {
 		_, _ = sh("", "kubectl", "--context", kctx, "taint", "node", n, "kt-e2e-", "--overwrite")
 	}
 	return nil
-}
-
-func rbacYAML() []byte {
-	b, _ := os.ReadFile(filepath.Join(root, "deploy/rbac.yaml"))
-	return b
 }
 
 // image builds a static binary into a scratch image and pushes it, returning

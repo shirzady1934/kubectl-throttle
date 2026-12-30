@@ -1,36 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # kubectl-throttle install: the dedicated tool namespace and the admission
-# policy that confines what can run in it. Apply once per cluster:
+# policy that confines what can run in it. The plugin carries this file and
+# applies it with the release's probe image allowed:
 #
-#   kubectl apply -f deploy/install.yaml
+#   kubectl throttle install
+#
+# A release also attaches it with the image filled in, for GitOps. This copy
+# allows no image (the all-zero digest), so applying it as is runs nothing.
 #
 # To use another namespace, replace every "kubectl-throttle" namespace below
 # and pass --tool-namespace. Nothing here runs: the policy is evaluated by the
 # API server itself (ValidatingAdmissionPolicy, GA since Kubernetes 1.30).
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: kubectl-throttle
-  labels:
-    # The probe needs CAP_BPF and CAP_PERFMON, a read-only hostPath of the
-    # cgroup tree, and unconfined seccomp: only the privileged level allows
-    # them. The policy below admits nothing but the probe pod.
-    pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/warn: privileged
-    kubectl-throttle/policy: enforced
----
-# Allowed probe image digests. Keep two during an upgrade. Write access to
-# this ConfigMap is as powerful as node root: see docs/rbac.md.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: probe-images
-  namespace: kubectl-throttle
-data:
-  # Space-separated digest references.
-  allowed: "ghcr.io/shirzady1934/kubectl-throttle-probe@sha256:0000000000000000000000000000000000000000000000000000000000000000"
----
+#
+# Order matters: the policy and its binding come first, so a namespace never
+# exists without them (if applying the policy fails, nothing else is made),
+# and until the probe-images ConfigMap exists the binding's
+# parameterNotFoundAction denies every pod. Uninstall deletes in the opposite
+# spirit: the namespace before the policy.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -158,3 +145,27 @@ spec:
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: kubectl-throttle
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubectl-throttle
+  labels:
+    # The probe needs CAP_BPF and CAP_PERFMON, a read-only hostPath of the
+    # cgroup tree, and unconfined seccomp: only the privileged level allows
+    # them. The policy below admits nothing but the probe pod.
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    kubectl-throttle/policy: enforced
+---
+# Allowed probe images. kubectl throttle install adds each release's and keeps
+# the earlier ones until removed by hand (docs/rbac.md). Write access to
+# this ConfigMap is as powerful as node root: see docs/rbac.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: probe-images
+  namespace: kubectl-throttle
+data:
+  # Space-separated digest references.
+  allowed: "ghcr.io/shirzady1934/kubectl-throttle-probe@sha256:0000000000000000000000000000000000000000000000000000000000000000"

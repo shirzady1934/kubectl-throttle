@@ -41,9 +41,8 @@ if [[ -z "${digest}" ]]; then
 fi
 readonly IMAGE="${REGISTRY}/kt-probe@${digest}"
 
-# Allow only the image just built, whatever digests the release put there.
-sed -E "s|^  allowed: \".*\"\$|  allowed: \"${IMAGE}\"|" "${ROOT}/deploy/install.yaml" \
-  | kubectl --context "${CTX}" apply -f -
+# The cluster side as users install it; a dev build takes the image just built.
+"${WORK}/kubectl-throttle" --context "${CTX}" install --image "${IMAGE}"
 kubectl --context "${CTX}" apply -f "${HERE}/demo.yaml"
 kubectl --context "${CTX}" -n demo rollout status deploy/api --timeout=300s
 sleep 30 # let the load reach a steady state

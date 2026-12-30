@@ -439,8 +439,8 @@ there could otherwise run a privileged pod on any node through `nodeName`, which
 ValidatingAdmissionPolicy (GA since 1.30) and its binding:
 - it matches `pods` CREATE and UPDATE, `pods/ephemeralcontainers` UPDATE and `pods/resize` UPDATE (an in-place resize is held to the same resource limits) in the tool namespace, and denies every
   ephemeral container;
-- it admits a pod only when: the image digest is in its parameter ConfigMap of allowed digests (two during an
-  upgrade); there is exactly one container and no init containers; `command` and `args` are the probe's; there
+- it admits a pod only when: the image digest is in its parameter ConfigMap of allowed digests (`install` keeps
+  every earlier release's until removed by hand); there is exactly one container and no init containers; `command` and `args` are the probe's; there
   is no `envFrom`, and every env entry has only a `value` (no `valueFrom`); the env names, the single read-only
   hostPath volume, its mount (path, `readOnly`, `mountPropagation: None`) and the security context match the probe's
   exactly; hostNetwork,
@@ -459,8 +459,8 @@ values), so it belongs to the platform team; teams that need isolation get separ
 - **trial**: observe, plus patch `pods/resize` in the target namespace and create/update/delete Leases in the tool
   namespace. `cleanup` needs this role; `patch` needs only observe.
 The eBPF programs read timings, socket state, cgroup IDs, and peer addresses only for the in-kernel health-check
-comparison. The image is amd64-only until the arm64 kernel jobs run, has an SBOM and provenance and is cosign-signed (keyless, by the release-probe workflow); `--image` must be a digest reference, and a
-non-default one must be added to the policy's allowed digests.
+comparison. The image is amd64-only until the arm64 kernel jobs run, has an SBOM and provenance and is cosign-signed (keyless, by the release workflow); `--image` must be a digest reference, and a
+non-default one (a mirror with the same digest) is allowed by running `install` with that `--image`.
 
 ## Support floor
 Kubernetes ≥ 1.30 (ValidatingAdmissionPolicy), ≥ 1.35 for `trial`. x86-64 kernels ≥ 5.15, the first LTS with
@@ -469,11 +469,15 @@ in tracing programs (5.12); arm64 ≥ 6.0 (BPF trampolines for fentry/fexit). RH
 Linux 2 on its 5.10 kernel is not (its 5.15 kernel is).
 
 ## Release and versioning
-The probe image is built, signed and pushed first (a `probe/vX.Y.Z` tag runs `release-probe`); then
-`hack/set-probe-digest.sh` puts its digest into `jobspec.DefaultImage` and the policy's allowed digests, committed; then
-the plugin release (a `vX.Y.Z` tag runs `release`, which refuses an unset digest or one `release-probe` did not sign);
-the Krew manifest last. The first release-probe run creates the GHCR package as private: make it public before
-the plugin release, whose `cosign verify` and every cluster pull it anonymously. The CLI refuses a probe whose schema
+One `vX.Y.Z` tag runs the whole CI on the tagged commit, then `release`: the probe image is built, pushed and
+signed; the plugin archives are built with its digest as `jobspec.DefaultImage` (`-ldflags`, `make dist`), so the
+source keeps the all-zero placeholder and a dev build refuses to start a probe without `--image`; the release carries
+the archives, `install.yaml` allowing the image, `rbac.yaml`, `SHA256SUMS` and the Krew manifest, which is then
+committed as `plugins/throttle.yaml` (this repository is its own Krew index). The plugin embeds `deploy/install.yaml`
+and `deploy/rbac.yaml`: `kubectl throttle install` applies them with server-side apply and adds the release's image
+to `probe-images.allowed` next to the images already there, so plugins not yet upgraded keep working; it refuses to
+roll back a newer release's policy. The first release creates the GHCR package as private: make it public, since
+every cluster pulls it anonymously. The CLI refuses a probe whose schema
 major version differs. CI pins the clang used by `bpf2go`.
 
 ## Repository layout
@@ -789,5 +793,5 @@ Where the code knowingly differs from the text above, and why:
   over the whole session, every port, as the gaps are counted.
 
 Not yet done, and so not claimed: the ground-truth, A/A calibration and A/B coverage runs (Verification); the arm64,
-distro and GCC-built 7.x kernel jobs; the early-data cases on the matrix kernels; the arm64 probe image; a first run of the release workflows, which gives the real
-probe image digest in `jobspec.DefaultImage` and `deploy/install.yaml`. The first release does these before Krew.
+distro and GCC-built 7.x kernel jobs; the early-data cases on the matrix kernels; the arm64 probe image; a first run of the release workflow (the first release, which
+also gives the Krew index its `plugins/throttle.yaml`).

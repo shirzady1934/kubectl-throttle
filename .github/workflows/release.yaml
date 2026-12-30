@@ -4,7 +4,8 @@
 # the probe image on ghcr.io (amd64, with an SBOM and provenance, signed
 # keyless with cosign), then the plugin archives built with that image's
 # digest as their default, install.yaml allowing it, rbac.yaml, SHA256SUMS and
-# the Krew manifest throttle.yaml, as a GitHub release. Only the image job can
+# the Krew manifest throttle.yaml, as a GitHub release; then krew-release-bot
+# opens the krew-index PR for the new version. Only the image job can
 # push or sign; from the repo it runs only the Dockerfile's build of the probe.
 # The archives are built with a read-only token; only the publish job, which
 # runs no repo code, can write the release.
@@ -41,7 +42,7 @@ jobs:
       ref: ${{ steps.ref.outputs.ref }}
     steps:
       - name: tag is a version
-        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag $GITHUB_REF_NAME" >&2; exit 1; }'
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "bad tag $GITHUB_REF_NAME" >&2; exit 1; }'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: {persist-credentials: false}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -129,5 +130,23 @@ jobs:
 
           Upgrade: a cluster-admin runs the new plugin's \`kubectl throttle install\`: it adds this image to the allowed list and keeps the earlier ones.
 
-          Krew: throttle.yaml is this release's Krew manifest; Krew users get it once it is committed as plugins/throttle.yaml."
+          Krew: throttle.yaml is this release's Krew manifest. krew-release-bot opens the kubernetes-sigs/krew-index pull request for it (not for a tag with a \`-\`, a pre-release); \`kubectl krew upgrade throttle\` gets it once that is merged."
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" "${pre[@]}" --notes "$notes"
+
+  krew:
+    # Sends the release to krew-release-bot, which renders .krew.yaml
+    # (hack/krewmanifest -template) and opens the version bump PR in
+    # kubernetes-sigs/krew-index. The bot only reads the public release; the
+    # read-only token just raises its API rate limit. A pre-release (a tag
+    # with a "-") is skipped here. If the bot fails, re-run only this job:
+    # the release is already out. The action's image is pinned by tag in its
+    # action.yml, not by digest.
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: rajatjindal/krew-release-bot@c970b8a8f6dbc2f2285a26e3ae160903b87002c3 # v0.0.51
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

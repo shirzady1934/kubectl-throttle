@@ -85,16 +85,23 @@ You need Kubernetes 1.30 or later (1.35 for `trial`), and cluster-admin once, to
 admission policy. After that, running sessions needs only the roles in `rbac.yaml`. Check the requirements below
 first.
 
-**1. The plugin**, on each machine that runs sessions. With [Krew](https://krew.sigs.k8s.io/), add this repository
-as a plugin index once, then install from it (the index serves releases from v0.1.0 on). `kubectl krew upgrade` gets
-later releases; a cluster-admin then runs the new release's `kubectl throttle install` (step 2): until then the new
-plugin's probes are refused.
+**1. The plugin**, on each machine that runs sessions. With [Krew](https://krew.sigs.k8s.io/):
+
+```sh
+kubectl krew install throttle
+kubectl throttle version
+```
+
+The plugin is submitted to the central krew-index and under review; until it is merged, install it from this
+repository's own index instead:
 
 ```sh
 kubectl krew index add throttle https://github.com/shirzady1934/kubectl-throttle.git
 kubectl krew install throttle/throttle
-kubectl throttle version
 ```
+
+`kubectl krew upgrade throttle` gets later releases; a cluster-admin then runs the new release's
+`kubectl throttle install` (step 2): until then the new plugin's probes are refused.
 
 Without Krew, pick a version from the [releases](https://github.com/shirzady1934/kubectl-throttle/releases) and your
 platform (`linux` or `darwin`, with `amd64` or `arm64`). On Linux and macOS:
@@ -196,8 +203,14 @@ KT_CONTEXT=kind-kt go test -tags e2e ./test/e2e/suite -run '^TestA' -v -timeout 
 `make dist` writes the release files, as the release workflow does: the archives (built with `PROBE_IMAGE` as their
 default), `install.yaml` allowing it, `rbac.yaml`, `SHA256SUMS` and the Krew manifest `throttle.yaml`. Pushing a
 `v*` tag runs the whole CI on it and then `.github/workflows/release.yaml`: the signed probe image on ghcr.io, then
-the GitHub release. Copy its `throttle.yaml` to `plugins/throttle.yaml` and commit it: Krew users get the release
-from there.
+the GitHub release, and then krew-release-bot, which opens the version bump PR in the central
+[krew-index](https://github.com/kubernetes-sigs/krew-index). A tag with a `-` (`v1.2.3-rc.1`) is released as a
+pre-release and does not go to Krew. The Krew manifest's text is in `.krew.yaml`, the bot's template, written by
+`go run ./hack/krewmanifest -template`; a test renders it the way the bot does and checks that it equals the
+release's `throttle.yaml`. A release reaches Krew users once the bot's pull request is merged. `plugins/throttle.yaml`
+here, updated from the release's `throttle.yaml`, serves only those who added this repository as a Krew index before
+the plugin was in krew-index; they move with `kubectl krew uninstall throttle`, `kubectl krew install throttle` and
+`kubectl krew index remove throttle`.
 
 ## License
 

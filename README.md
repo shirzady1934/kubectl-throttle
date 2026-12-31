@@ -92,14 +92,6 @@ kubectl krew install throttle
 kubectl throttle version
 ```
 
-The plugin is submitted to the central krew-index and under review; until it is merged, install it from this
-repository's own index instead:
-
-```sh
-kubectl krew index add throttle https://github.com/shirzady1934/kubectl-throttle.git
-kubectl krew install throttle/throttle
-```
-
 `kubectl krew upgrade throttle` gets later releases; a cluster-admin then runs the new release's
 `kubectl throttle install` (step 2): until then the new plugin's probes are refused.
 
